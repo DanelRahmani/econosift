@@ -156,7 +156,7 @@ class StrategyRun(BaseModel):
 
 def _window(req) -> tuple[str, str]:
     with store.connect() as conn:
-        last = conn.execute("SELECT MAX(date) FROM price_daily").fetchone()[0]
+        last = store.last_price_date(conn)
     if not last:
         raise HTTPException(status_code=409, detail="no stored prices yet: the first backfill is still running")
     end = min(pd.Timestamp(req.end or last), pd.Timestamp(last))

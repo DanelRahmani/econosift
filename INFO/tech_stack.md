@@ -15,7 +15,7 @@ EconoSift is a self-hosted financial analytics dashboard. The system is split in
 | ASGI server | Uvicorn (standard) | Runs inside the backend Docker container |
 | Data — market | yfinance ≥ 0.2.40 | Price history, fundamentals, options chains, earnings, news, calendar |
 | Data — macro (US) | fredapi | FRED economic time series (GDP, CPI, unemployment, yields, DGS10, etc.) |
-| Data — macro (global) | wbgapi, imfp, ecbdata, dbnomics, eurostat, pandas-datareader | 7-source waterfall covering World Bank, IMF, ECB, DB.nomics, Eurostat |
+| Data — macro (global) | wbgapi, ecbdata, dbnomics, eurostat, pandas-datareader | 7-source waterfall covering World Bank, IMF, ECB, DB.nomics, Eurostat |
 | Data — FX rates | frankfurter (HTTP) | Free ECB-sourced currency rates |
 | Data — filings | edgartools | EDGAR Form 4 (insider activity) and 13F (institutional holders) |
 | Data — universe | financedatabase, wikitextparser | FinanceDatabase small-cap universe; MediaWiki API for index constituents |
@@ -69,7 +69,7 @@ EconoSift is a self-hosted financial analytics dashboard. The system is split in
 | Yahoo Finance (yfinance) | Prices, fundamentals, options, news, calendar, earnings | No |
 | FRED (Federal Reserve) | US macro series (GDP, CPI, yields, DGS10, TIPS, breakevens…) | Optional free key ✅ SET |
 | World Bank (wbgapi) | Global GDP, inflation, unemployment, country risk KPIs | No |
-| IMF (imfp) | WEO projections, Article IV data | No |
+| IMF (DataMapper API) | WEO projections, Article IV data | No |
 | ECB (ecbdata) | Eurozone rates, HICP | No |
 | DB.nomics | Multi-source macro aggregator | No |
 | Eurostat | EU statistical data | No |

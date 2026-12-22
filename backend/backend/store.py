@@ -7,6 +7,7 @@ of one ORM `merge()` per row, which ran a SELECT before every insert.
 from __future__ import annotations
 
 import contextlib
+import json
 from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime, timezone
 
@@ -47,7 +48,7 @@ CREATE TABLE IF NOT EXISTS price_daily (
     volume      REAL,
     PRIMARY KEY (symbol, date)
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS ix_price_daily_date ON price_daily (date);
+DROP INDEX IF EXISTS ix_price_daily_date;  -- unused by reads, half the cost of every history write
 CREATE TABLE IF NOT EXISTS corporate_action (
     symbol  TEXT NOT NULL,
     date    TEXT NOT NULL,
@@ -290,6 +291,12 @@ def replace_fundamentals(symbols: Sequence[str], rows: Sequence[dict], source_pr
     return len(rows)
 
 
+def last_price_date(conn) -> str | None:
+    """Newest stored daily bar of any symbol (one key lookup per symbol, not a table scan)."""
+    return conn.execute("SELECT MAX((SELECT MAX(date) FROM price_daily p WHERE p.symbol = s.symbol)) "
+                        "FROM security s").fetchone()[0]
+
+
 def frames(symbols: Iterable[str], fields: Sequence[str], start: str | None = None,
            end: str | None = None) -> dict[str, pd.DataFrame]:
     """Several ``price_daily`` columns from one query, each a wide frame:
@@ -304,29 +311,30 @@ def frames(symbols: Iterable[str], fields: Sequence[str], start: str | None = No
     syms = list(dict.fromkeys(symbols))
     if not syms:
         return {f: pd.DataFrame() for f in fields}
-    sql = (f"SELECT symbol, date, {', '.join(fields)} FROM price_daily "
-           f"WHERE symbol IN ({', '.join('?' * len(syms))})")
-    params: list = list(syms)
+    where, params = "symbol = ?", []
     if start:
-        sql += " AND date >= ?"
+        where += " AND date >= ?"
         params.append(start)
     if end:
-        sql += " AND date <= ?"
+        where += " AND date <= ?"
         params.append(end)
+    # One packed row per symbol: sqlite3 hands over Python's lock on every row it
+    # returns, so 270,000 single rows waited behind each background thread.
+    packed = ", ".join(f"json_group_array({c})" for c in ("date", *fields))
+    sql = f"SELECT {packed} FROM price_daily WHERE {where}"
+    columns: dict[str, dict[str, pd.Series]] = {f: {} for f in fields}
     with connect() as conn:
-        rows = conn.execute(sql, params).fetchall()
-    if not rows:
-        return {f: pd.DataFrame() for f in fields}
-    df = pd.DataFrame(rows, columns=["symbol", "date", *fields])
-    df["date"] = pd.to_datetime(df["date"])
-    wide = df.set_index(["date", "symbol"]).unstack("symbol").sort_index()  # one reshape for all fields
-    wide.index.name = None
-    cols = [s for s in syms if s in wide.columns.get_level_values("symbol")]
+        for sym in syms:
+            row = conn.execute(sql, (sym, *params)).fetchone()
+            dates = json.loads(row[0])
+            if dates:
+                for f, values in zip(fields, row[1:]):
+                    columns[f][sym] = pd.Series(json.loads(values), index=dates, dtype=float)
     out = {}
     for f in fields:
-        frame = wide[f][cols]
-        frame.columns.name = None
-        out[f] = frame
+        frame = pd.DataFrame(columns[f])
+        frame.index = pd.to_datetime(frame.index)
+        out[f] = frame.sort_index()
     return out
 
 

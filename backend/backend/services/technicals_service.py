@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import math
+from importlib.util import find_spec
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -17,11 +18,8 @@ from .. import provenance as pv
 from ..cache import cached
 from . import yfinance_service as yfs
 
-try:
-    import pandas_ta as ta  # type: ignore
-    _HAS_TA = True
-except ImportError:
-    _HAS_TA = False
+# Imported at first use: it loads numba, about a second of every start.
+_HAS_TA = find_spec("pandas_ta") is not None
 
 logger = logging.getLogger(__name__)
 
@@ -249,6 +247,7 @@ def get_technicals(ticker: str, period: str = "1y") -> dict:
     span_frame = None
     last_senkou: dict = {}
     if _HAS_TA:
+        import pandas_ta  # noqa: F401  (registers DataFrame.ta)
         df.ta.macd(append=True)
         df.ta.bbands(length=20, std=2, ddof=0, append=True)  # population std, as TA-Lib / most charting packages
         df.ta.atr(length=14, append=True)

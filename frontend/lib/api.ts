@@ -56,7 +56,7 @@ import { noteResponse, STALE_HEADER } from "./staleData";
 import { REFRESH_HEADER, requestDone, requestStarted } from "./refresh";
 
 // Relative by default (Docker/web hit /api via nginx); the Tauri desktop build
-// sets NEXT_PUBLIC_API_URL=http://localhost:8000 in .env.production.
+// sets NEXT_PUBLIC_API_URL=http://127.0.0.1:8000 in .env.production.
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
 
 // A GET that hasn't answered in 25 s is treated as failed, so a panel shows an
@@ -631,7 +631,7 @@ export const api = {
 
   // --- Phase 37: Portfolio Transaction Log ---
   syncTransactions: (transactions: Transaction[]) =>
-    post<{ saved: number }>("/portfolio/transactions/sync", { transactions }),
+    post<{ saved: number; deleted: number }>("/portfolio/transactions/sync", { transactions }),
 
   fetchTransactions: () =>
     get<{ transactions: Transaction[] }>("/portfolio/transactions"),

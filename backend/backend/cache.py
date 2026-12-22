@@ -20,7 +20,7 @@ _CACHE_TTL = 60 * 60
 _CACHE_MAXSIZE = 2048
 # Stale-while-revalidate: a persisted entry past its TTL but younger than this
 # is served at once while a background call refreshes it.
-_STALE_MAX = 24 * 60 * 60
+_STALE_MAX = 30 * 24 * 60 * 60  # the UI dates what it shows; a day's limit made every page cold after a day off
 # After a failed background refresh, keep serving the stale entry this long
 # before trying again, so a down source is not hit on every request.
 _REFRESH_RETRY = 5 * 60

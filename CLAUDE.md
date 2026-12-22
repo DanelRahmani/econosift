@@ -36,7 +36,7 @@ No paid APIs required. Optional free FRED API key & FINNHUB API key for richer U
 | Layer | Technology |
 |-------|-----------|
 | **Backend** | Python 3.12, FastAPI, uvicorn |
-| **Data** | yfinance ≥1.7.0, pandas, numpy, scipy, pandas-datareader, fredapi, wbgapi, imfp, ecbdata, dbnomics (versions pinned in `backend/constraints.txt`) |
+| **Data** | yfinance ≥1.7.0, pandas, numpy, scipy, pandas-datareader, fredapi, wbgapi, ecbdata, dbnomics (versions pinned in `backend/constraints.txt`) |
 | **Quant** | arch (GARCH), pyarrow (parquet), pandas-ta, openpyxl, cachetools |
 | **Persistence** | SQLAlchemy ≥2.0, APScheduler ≥3.10, SQLite (WAL mode) |
 | **Frontend** | Next.js 14 (App Router), React 18, TypeScript, Tailwind CSS, Recharts |
@@ -79,7 +79,12 @@ Key architecture notes:
 
 ### Working agreements (carry these forward)
 
-- **Per-phase Docker gate:** after coding a phase, run `pytest` + `tsc`, then do a
+- **Tests (owner decision 2026-12-22):** run them once, when finishing a build, not while working. The backend
+  suite is about 90 cases on purpose: money math against known values, saved data, strategy isolation, and the
+  fetcher/cache core. Add a test only for something that would lose data or show a wrong number.
+- **Pages never wait on a source:** read the store, queue what is missing with the fetcher, and call
+  `cache.mark_incomplete()`. World Bank and IMF series go through `bulk_data_service.load_*`.
+- **Docker gate, when finishing a build:** run `pytest` + `tsc`, then do a
   **Docker rebuild + recreate** (`docker compose build backend frontend &&
   docker compose up -d --force-recreate`) and run live checks (curl the new
   endpoints + page HTTP 200) before moving on. As of Phase 4 **Claude runs the

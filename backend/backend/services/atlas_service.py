@@ -10,7 +10,7 @@ import logging
 from datetime import date
 
 from .. import provenance as pv
-from ..cache import cached, async_cached
+from ..cache import async_cached
 
 logger = logging.getLogger(__name__)
 
@@ -233,61 +233,6 @@ def _country_universe() -> list[dict]:
 # World Bank full-universe timeline (async cached)
 # ---------------------------------------------------------------------------
 
-def _wb_fetch_sync(series_id: str, start: int, end: int) -> dict[str, dict[int, float]]:
-    """Call wbgapi for all economies and return {iso3: {year: value}}."""
-    import wbgapi as wb
-    import pandas as pd
-    from ..sources.source_worldbank import WB_DATABASE
-
-    df = wb.data.DataFrame(
-        series_id,
-        economy="all",
-        time=range(start, end + 1),
-        labels=False,
-        skipBlanks=True,
-        db=WB_DATABASE.get(series_id),
-    )
-    out: dict[str, dict[int, float]] = {}
-    if df is None or df.empty:
-        return out
-    for economy, row in df.iterrows():
-        year_map: dict[int, float] = {}
-        for col, val in row.items():
-            yr_str = str(col).replace("YR", "")
-            try:
-                y = int(yr_str)
-                if pd.notna(val):
-                    year_map[y] = float(val)
-            except (ValueError, TypeError):
-                continue
-        if year_map:
-            out[str(economy)] = year_map
-    return out
-
-
-def _wb_bulk_sync(indicator: str, start: int, end: int) -> dict[str, dict[int, float]]:
-    """Read the locally-stored World Bank download -> {iso3: {year: value}}.
-
-    Returns ``{}`` when the bulk data for this indicator isn't stored (only the
-    core indicators in ``bulk_data_service.WB_INDICATORS`` are downloaded), so
-    the caller falls back to a live wbgapi call.
-    """
-    from .bulk_data_service import load_worldbank
-
-    iso3_list = [c["iso3"] for c in _country_universe()]
-    df = load_worldbank(indicator, iso3_list, start, end)
-    out: dict[str, dict[int, float]] = {}
-    if df is None or df.empty:
-        return out
-    for _, row in df.iterrows():
-        try:
-            iso3 = str(row["iso3"])
-            out.setdefault(iso3, {})[int(row["year"])] = float(row["value"])
-        except (ValueError, TypeError, KeyError):
-            continue
-    return out
-
-
 def stamp_periods(countries: list[dict]) -> str | None:
     """Date a country-comparison payload by its data, not by today.
 
@@ -328,73 +273,22 @@ async def _imf_timeline(indicator: str, start: int, end: int) -> dict[str, dict[
 
 @async_cached("atlas_wb_timeline")
 async def _wb_timeline_cached(indicator: str, start: int, end: int) -> dict[str, dict[int, float]]:
-    series_id = _WB_CODES.get(indicator)
-    if not series_id:
+    if indicator not in _WB_CODES:
         return {}
-    # Bulk-first (fast + offline-resilient), then live wbgapi fallback — mirrors
-    # the pattern in sources/source_worldbank.fetch().
-    try:
-        bulk = await asyncio.to_thread(_wb_bulk_sync, indicator, start, end)
-        if bulk:
-            return bulk
-    except Exception:
-        logger.exception("atlas _wb_timeline bulk read failed for %s", indicator)
-    try:
-        return await asyncio.to_thread(_wb_fetch_sync, series_id, start, end)
-    except Exception:
-        logger.exception("atlas _wb_timeline live fetch failed for %s", indicator)
-        return {}
+    from .bulk_data_service import by_country, load_worldbank
+    return by_country(await asyncio.to_thread(load_worldbank, indicator, None, start, end))
 
 
 # ---------------------------------------------------------------------------
 # IMF WEO gap-fill timeline (async cached)
 # ---------------------------------------------------------------------------
 
-def _imf_fetch_sync(weo_code: str, start: int, end: int) -> dict[str, dict[int, float]]:
-    """Call imfp for all countries (no country filter) keyed by FULL ISO3 ref_area."""
-    import imfp
-    import pandas as pd
-
-    df = imfp.imf_dataset(
-        "WEO",
-        indicator=[weo_code],
-        start_year=start,
-        end_year=end,
-    )
-    out: dict[str, dict[int, float]] = {}
-    if df is None or not hasattr(df, "empty") or df.empty:
-        return out
-
-    cols = {c.lower(): c for c in df.columns}
-    country_col = cols.get("ref_area") or cols.get("country") or cols.get("reference_area")
-    year_col = cols.get("time_period") or cols.get("year") or cols.get("date")
-    value_col = cols.get("obs_value") or cols.get("value")
-    if not (country_col and year_col and value_col):
-        return out
-
-    for _, row in df.iterrows():
-        # Use FULL code — NO [:2] truncation (that's the bug in source_imf.py)
-        iso3 = str(row[country_col]).upper()
-        try:
-            y = int(str(row[year_col])[:4])
-            v = float(row[value_col])
-        except (ValueError, TypeError):
-            continue
-        out.setdefault(iso3, {})[y] = v
-
-    return out
-
-
 @async_cached("atlas_imf_timeline")
 async def _imf_timeline_cached(indicator: str, start: int, end: int) -> dict[str, dict[int, float]]:
-    weo_code = _IMF_CODES.get(indicator)
-    if not weo_code:
+    if indicator not in _IMF_CODES:
         return {}
-    try:
-        return await asyncio.to_thread(_imf_fetch_sync, weo_code, start, end)
-    except Exception:
-        logger.exception("atlas _imf_timeline failed for %s (best-effort, continuing)", indicator)
-        return {}
+    from .bulk_data_service import by_country, load_imf
+    return by_country(await asyncio.to_thread(load_imf, indicator, None, start, end))
 
 
 # ---------------------------------------------------------------------------

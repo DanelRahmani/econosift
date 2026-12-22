@@ -9,7 +9,7 @@ import { setBackendStarting } from '@/lib/backendStatus';
 import '@/lib/chartDefaults';
 
 // Relative by default (Docker/web hit /api via nginx); the Tauri desktop build
-// sets NEXT_PUBLIC_API_URL=http://localhost:8000 in .env.production.
+// sets NEXT_PUBLIC_API_URL=http://127.0.0.1:8000 in .env.production.
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || '';
 
 /**

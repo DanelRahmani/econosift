@@ -25,19 +25,16 @@ from __future__ import annotations
 import logging
 import math
 import threading
-from datetime import datetime, timezone
+from importlib.util import find_spec
 from typing import Any
 
-import numpy as np
 import pandas as pd
 
-try:
-    import pandas_ta as _ta  # type: ignore
-    _HAS_TA = True
-except ImportError:
-    _HAS_TA = False
+# Imported at first use: it loads numba, about a second of every start.
+_HAS_TA = find_spec("pandas_ta") is not None
 
 from .. import cache as _cache
+from .. import rate_limit
 from . import constituents as _constituents
 from . import yfinance_service as yfs
 from . import screener_cache
@@ -257,7 +254,8 @@ def _fetch_ticker_fundamentals(sym: str, member: dict | None = None) -> dict:
     GICS sector/industry win. Missing fields are None.
     """
     try:
-        bundle = yfs.get_info(sym)
+        with rate_limit.bulk():  # one of a whole index: a ticker the user opens goes first
+            bundle = yfs.get_info(sym)
     except Exception:
         bundle = {"info": {}, "financials": {}, "balance_sheet": {}, "cashflow": {}}
     member = member or {}
@@ -463,6 +461,7 @@ def _compute_technicals(
 
     # Phase 12 — advanced indicators via pandas_ta (requires close_frame + vol_frame)
     if _HAS_TA and len(col) >= 30:
+        import pandas_ta  # noqa: F401  (registers DataFrame.ta)
         try:
             _df = pd.DataFrame({"Close": col})
             # MACD

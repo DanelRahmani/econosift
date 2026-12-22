@@ -139,7 +139,7 @@ class PITData:
     def snapshot(self) -> dict:
         """What the run read, so a rerun on the same store can be checked against it."""
         with store.connect() as conn:
-            price_max = conn.execute("SELECT MAX(date) FROM price_daily").fetchone()[0]
+            price_max = store.last_price_date(conn)
             filed_max = conn.execute("SELECT MAX(filed) FROM fundamental").fetchone()[0]
         return {
             "priceMaxDate": price_max,

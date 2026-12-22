@@ -142,12 +142,12 @@ function MarketsPageInner() {
 
   const { data: prices, isLoading: pricesLoading } = useQuery({
     ...apiQuery("prices", tickersKey, period, benchmark || undefined),
-    enabled: tickers.length > 0,
+    enabled: tab === "Overview" && tickers.length > 0,
   });
 
   const { data: risk, isLoading: riskLoading } = useQuery({
     ...apiQuery("risk", tickersKey, period, undefined, benchmark || undefined),
-    enabled: tickers.length > 0,
+    enabled: tab === "Overview" && tickers.length > 0,
   });
 
   const { data: eventsData } = useQuery({
@@ -159,7 +159,7 @@ function MarketsPageInner() {
       return results.filter((e): e is EventsResponse => e !== null);
     },
     staleTime: 30 * 60 * 1000,
-    enabled: tickers.length > 0,
+    enabled: tab === "Overview" && tickers.length > 0,
   });
 
   const events = eventsData ?? [];

@@ -17,13 +17,42 @@ STALE_HEADER = "X-Data-Stale"
 # it reads instead of serving it (see cache.set_refresh).
 REFRESH_HEADER = "X-Cache-Refresh"
 
-from .middleware import SameOriginWritesMiddleware
+from .middleware import PageActivityMiddleware, SameOriginWritesMiddleware
 from .routers import (
-    market, valuation, ratios, search, macro,
-    portfolio, screener, admin, dashboard, treemap, calendar, risk, options,
-    market_data, snowflake, sector, technicals, atlas, research, credit,
-    yield_curve, policy, sovereign, scenario, wiki, corporate, dividend, insider,
-    mergers, factbook, crossborder, stability, ai, strategies,
+    admin,
+    ai,
+    atlas,
+    calendar,
+    corporate,
+    credit,
+    crossborder,
+    dashboard,
+    dividend,
+    factbook,
+    insider,
+    macro,
+    market,
+    market_data,
+    mergers,
+    options,
+    policy,
+    portfolio,
+    ratios,
+    research,
+    risk,
+    scenario,
+    screener,
+    search,
+    sector,
+    snowflake,
+    sovereign,
+    stability,
+    strategies,
+    technicals,
+    treemap,
+    valuation,
+    wiki,
+    yield_curve,
 )
 
 # Threads behind asyncio.to_thread. Python's default, min(32, cpu + 4), is sized
@@ -44,8 +73,8 @@ def install_io_executor() -> None:
 async def lifespan(app: FastAPI):
     install_io_executor()
     from .database import init_db
-    from .services.jobs import start_scheduler
     from .services import errorlog
+    from .services.jobs import start_scheduler
     # Capture source failures in memory so the Admin page can surface them;
     # every service degrades quietly by design, which otherwise makes a broken
     # provider indistinguishable from a genuinely empty result.
@@ -58,10 +87,15 @@ async def lifespan(app: FastAPI):
     # The fetcher fills econosift.db in the background (first run: a one-time
     # history backfill; later runs resume or find it done).
     from . import fetcher
-    from .services.jobs import STARTUP_DELAY
     if os.getenv("FETCHER_ENABLED", "true").lower() == "true":
-        fetcher.start(STARTUP_DELAY)
+        fetcher.start(fetcher.START_DELAY)
+    warm = None
+    if scheduler:
+        from .services.prefetch_service import warm_slow_pages
+        warm = asyncio.create_task(warm_slow_pages(app))
     yield
+    if warm:
+        warm.cancel()
     fetcher.stop()
     if scheduler:
         scheduler.shutdown(wait=False)
@@ -127,6 +161,7 @@ app.add_middleware(
     # browser hides the header from fetch().
     expose_headers=[STALE_HEADER],
 )
+app.add_middleware(PageActivityMiddleware)
 app.add_middleware(SameOriginWritesMiddleware, allowed_origins=_DEFAULT_ORIGINS + _extra_origins)
 app.state.allowed_origins = frozenset(_DEFAULT_ORIGINS + _extra_origins)  # strategies.same_origin_only
 

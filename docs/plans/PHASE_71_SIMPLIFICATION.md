@@ -43,10 +43,10 @@ two unused packages).
 | # | Work | Why | Risk |
 |---|---|---|---|
 | 1 | One shared loading / error / retry component; click-to-run panels use `useMutation` | Failed requests look like endless loading or "no data" on Markets, Risk, Options and Research | Low |
-| 2 | Calendar, event study and news/events read through the fetcher and store; failures are not cached as "no data" | Opening the Calendar can make about 1,000 Yahoo calls | Medium |
+| 2 | Event study and news/events read through the fetcher and store (Calendar: done) | They still call Yahoo when opened | Medium |
 | 3 | Treemap and global indices use the 15-minute quotes | They stay on the previous close all day | Low |
 | 4 | One FRED client with one rate limiter (8 copies today) | Seven of them bypass the quota guard | Medium-low |
-| 5 | Stop jobs whose data nobody reads: `fx_daily`, `refresh_daily_macro`, BIS bulk | Wasted downloads, about 200 lines | Low |
+| 5 | Done: `fx_daily`, `refresh_daily_macro` and BIS bulk jobs removed | | |
 | 6 | Fetch each option chain once | The same expiry is fetched twice in a request | Medium |
 | 7 | `cache.py`: one memory tier; lock around reads; key store-backed pages on the latest snapshot | 862 lines, a rare race that gives a 500 | Medium |
 | 8 | Screener reads the main store; drop its second database layer | Prices there are a day old | Medium-high |
@@ -56,10 +56,8 @@ two unused packages).
 
 ## 4. Owner decisions
 
-1. **Transactions:** should "Save to Server" also delete rows you removed locally? Today they stay on the
-   server. Copies made by the old bug are not cleaned up.
-2. **F-score and Altman Z:** two versions give different scores for the same company. Which rules win?
-3. **Unused API endpoints** (FX history, annual Fama-French, portfolio drawdown and benchmarks): delete?
-   The README documents the API.
-4. **`releases/AxiomFinance-1.0.0-x64-setup.exe`** (173 MB, pre-rebrand debug build): delete?
-5. **Branch protection** on `main`: require a pull request and green CI?
+1. **Transactions:** decided, "Save to Server" also deletes. Done.
+2. **F-score and Altman Z:** open. Two versions give different scores for the same company. Which rules win?
+3. **Unused API endpoints and the old installer:** decided, deleted.
+4. **Tests:** decided, essential ones only, run when finishing a build.
+5. **Branch protection** on `main` (pull request + green CI): "maybe"; a GitHub setting for the owner to turn on.

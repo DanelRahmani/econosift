@@ -82,7 +82,7 @@ The EconoSift palette uses deep navy and muted teal, with restrained amber for w
 | Layer | Technology |
 |-------|-----------|
 | **Backend** | Python 3.12, FastAPI, uvicorn |
-| **Data** | yfinance ≥0.2.40, pandas, numpy, scipy, pandas-datareader, fredapi, wbgapi, imfp, ecbdata, dbnomics |
+| **Data** | yfinance ≥0.2.40, pandas, numpy, scipy, pandas-datareader, fredapi, wbgapi, ecbdata, dbnomics |
 | **Quant** | arch (GARCH), pyarrow (parquet), pandas-ta, openpyxl, cachetools |
 | **Persistence** | SQLAlchemy ≥2.0, APScheduler ≥3.10, SQLite (WAL mode) |
 | **Frontend** | Next.js 14 (App Router), React 18, TypeScript, Tailwind CSS, Recharts |
@@ -292,7 +292,6 @@ The backend serves under `/api` (proxied by Nginx). Key endpoint groups:
 |----------|---------|
 | `GET /api/wiki/categories` | List 26 categories with term counts |
 | `GET /api/wiki/terms?search=&category=` | Search/filter terms (410+ total) |
-| `GET /api/wiki/term/{slug}` | Single term detail by URL slug |
 
 ### Admin
 | Endpoint | Purpose |

@@ -143,7 +143,7 @@ def build_signal(
 
     index = constituents.ALIASES.get(universe.lower(), universe.lower())
     with store.connect() as conn:
-        last = conn.execute("SELECT MAX(date) FROM price_daily").fetchone()[0]
+        last = store.last_price_date(conn)
     if not last:
         raise ValueError("no stored prices yet: the first backfill is still running")
     end = pd.Timestamp(last)

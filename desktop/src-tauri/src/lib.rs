@@ -84,7 +84,7 @@ async fn wait_for_backend(timeout_secs: u64) -> Result<(), String> {
     let start = std::time::Instant::now();
     while start.elapsed().as_secs() < timeout_secs {
         match client
-            .get("http://localhost:8000/api/health")
+            .get("http://127.0.0.1:8000/api/health")
             .send()
             .await
         {

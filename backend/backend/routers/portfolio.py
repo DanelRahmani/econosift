@@ -15,7 +15,7 @@ from ..database import get_db
 from ..db_models import PortfolioTransaction
 from ..services import yfinance_service as yfs
 from ..services import portfolio as port
-from ..services.discount_rates import risk_free_rate, risk_free_rate_is_fallback
+from ..services.discount_rates import risk_free_rate_is_fallback
 
 router = APIRouter(prefix="/api/portfolio", tags=["portfolio"])
 
@@ -183,55 +183,6 @@ async def analyze(req: PortfolioRequest):
             "normalised weight × the holding's total return (a buy-and-hold approximation, not a compounded contribution)",
             [f"holdings.{t}.weight", f"holdings.{t}.totalReturn"], title="Contribution")
     return pv.attach(result, prov)
-
-
-@router.post("/drawdown")
-async def drawdown(req: PortfolioRequest):
-    """Underwater drawdown curve for the portfolio."""
-    holdings = _normalise(req.holdings)
-    if not holdings:
-        return {"drawdownSeries": []}
-
-    frame = await _load_frame(holdings, req.period)
-    if frame is None:
-        return _empty()
-
-    present = [h for h in holdings if h["ticker"] in frame.columns]
-    if not present:
-        return {"drawdownSeries": []}
-
-    total_w = sum(max(h["weight"], 0.0) for h in present) or 1.0
-    weights = {h["ticker"]: max(h["weight"], 0.0) / total_w for h in present}
-    cols = list(weights.keys())
-
-    px = frame[cols].dropna(how="all").ffill()
-    rets = px.pct_change().dropna(how="all").fillna(0.0)
-    import numpy as np
-    w_vec = np.array([weights[c] for c in cols])
-    port_ret = pd.Series(rets[cols].to_numpy() @ w_vec, index=rets.index)
-
-    return pv.attach({"drawdownSeries": port.drawdown_series(port_ret)}, {
-        "*": pv.derived(
-            "Portfolio simple returns Σ wᵢ·rᵢ (weights normalised over the holdings found, prices forward-filled, "
-            "days with no price count as 0%); drawdown = cumulative value ÷ running peak − 1",
-            [_px_ref(frame)], title="Portfolio drawdown")})
-
-
-@router.post("/benchmarks")
-async def benchmarks(req: PortfolioRequest):
-    """Base-100 cumulative return series for ^GSPC and AGG."""
-    holdings = _normalise(req.holdings)
-    frame = await _load_frame(holdings, req.period, extra=(_BENCH_COL, _AGG_COL))
-    if frame is None:
-        return {"gspc": [], "agg": []}
-    return pv.attach(port.benchmark_series(frame, req.period), {
-        "*": pv.derived("close ÷ first close × 100 for each benchmark", [], title="Benchmark comparison"),
-        "gspc": pv.ref("yahoo", "^GSPC", "S&P 500 index level rebased to 100", units="index points, price return only",
-                       frequency="daily", observed=pv.last_date(frame["^GSPC"]) if "^GSPC" in frame.columns else None),
-        "agg": pv.ref("yahoo", "AGG", "iShares Core US Aggregate Bond ETF adjusted close, rebased to 100",
-                      units="price (dividend adjusted)", frequency="daily",
-                      observed=pv.last_date(frame["AGG"]) if "AGG" in frame.columns else None),
-    })
 
 
 @router.post("/correlation")
@@ -576,7 +527,11 @@ class PnLResponse(BaseModel):
 
 @router.post("/transactions/sync")
 def sync_transactions(req: TransactionSyncRequest, db: Session = Depends(get_db)):
-    """Save transactions to SQLite (upsert by id)."""
+    """Save transactions to SQLite (upsert by id) and delete the ones no longer in the list: the client sends all it has."""
+    keep = {t.id for t in req.transactions}
+    gone = [r for r in db.query(PortfolioTransaction).all() if r.id not in keep]
+    for r in gone:
+        db.delete(r)
     saved = 0
     for t in req.transactions:
         existing = None
@@ -606,7 +561,7 @@ def sync_transactions(req: TransactionSyncRequest, db: Session = Depends(get_db)
         saved += 1
 
     db.commit()
-    return {"saved": saved}
+    return {"saved": saved, "deleted": len(gone)}
 
 
 @router.get("/transactions")
@@ -642,7 +597,6 @@ def compute_pnl(req: PnLRequest):
             total_unrealized_pnl=0, total_realized_pnl=0, total_return_pct=0
         )
 
-    import numpy as np
 
     # Sort by date ascending for FIFO lot matching
     sorted_tx = sorted(req.transactions, key=lambda t: t.date)

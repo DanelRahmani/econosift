@@ -5,7 +5,6 @@ import asyncio
 import io
 import logging
 from datetime import date, timedelta
-from typing import Any
 
 import pandas as pd
 import requests
@@ -18,7 +17,7 @@ from ..config import COUNTRIES, INDICATORS
 from ..services import macro_service
 from ..services import regime_service
 from ..services import yfinance_service as yfs
-from ..sources import source_frankfurter, source_datareader, source_imf
+from ..sources import source_frankfurter, source_imf
 from ..sources._annual import yoy_pct
 
 log = logging.getLogger(__name__)
@@ -193,21 +192,6 @@ async def fx(base: str = "USD", targets: str = "EUR,GBP,JPY"):
     return pv.attach(result, _fx_provenance(result["base"], {c: day for c in result["rates"]}, "rates", day))
 
 
-@router.get("/fx/history")
-async def fx_history(
-    base: str = "USD",
-    targets: str = "EUR,GBP,JPY",
-    start: str = "2020-01-01",
-    end: str = Query(default_factory=lambda: date.today().isoformat()),
-):
-    tgt = tuple(t.strip().upper() for t in targets.split(",") if t.strip())
-    result = await source_frankfurter.history(base.upper(), tgt, start, end)
-    if result.get("error") or not any(s["data"] for s in result.get("series", [])):
-        return result
-    last = {s["currency"]: s["data"][-1]["date"] for s in result["series"] if s["data"]}
-    return pv.attach(result, _fx_provenance(result["base"], last, "series", max(last.values())))
-
-
 @router.get("/snapshot")
 async def snapshot(countries: str = Query(...)):
     """Latest headline indicators per country for side-by-side comparison cards."""
@@ -306,24 +290,6 @@ async def yield_curve():
 async def regime_series(country: str = "US", start: int = 2000):
     """2×2 Goldilocks regime classifier: quarterly GDP growth vs CPI inflation (historical series)."""
     return await asyncio.to_thread(regime_service.regime_series, country.upper(), start)
-
-
-@router.get("/fama-french")
-async def fama_french():
-    factors = await asyncio.to_thread(source_datareader.fama_french)
-    result = {"factors": factors}
-    if not factors:
-        return result
-    ref = pv.ref(
-        "kenfrench", "F-F_Research_Data_Factors", "Fama/French 3 factors (Mkt-RF, SMB, HML) and RF",
-        units="% per calendar year", frequency="annual", observed=str(max(f["year"] for f in factors)),
-        note="Ken French's annual table, or the monthly factors compounded to complete calendar years "
-             "when the bulk file is present.")
-    # The downloaded factors are read first when they are stored: date the data by them.
-    from ..services.bulk_data_service import famafrench_stored_at
-    if when := famafrench_stored_at():
-        ref["fetchedAt"] = when
-    return pv.attach(result, {"*": ref})
 
 
 # ---------------------------------------------------------------------------
@@ -1151,16 +1117,10 @@ _PPP_PAIRS = [
 @cached("wb_ppp_factor")
 def _wb_ppp_factors() -> dict[str, dict]:
     """Latest PA.NUS.PPP per economy: {iso3: {"value", "year"}}."""
-    import wbgapi as wb
-    out: dict[str, dict] = {}
+    from ..services.bulk_data_service import by_country, load_worldbank
     this_year = date.today().year
-    df = wb.data.DataFrame("PA.NUS.PPP", [p[3] for p in _PPP_PAIRS],
-                           time=range(this_year - 6, this_year + 1))
-    for iso3, row in df.iterrows():
-        row = row.dropna()
-        if len(row):
-            out[str(iso3)] = {"value": float(row.iloc[-1]), "year": int(str(row.index[-1])[2:])}
-    return out
+    df = load_worldbank("ppp_factor", [p[3] for p in _PPP_PAIRS], this_year - 6, this_year)
+    return {iso3: {"value": years[max(years)], "year": max(years)} for iso3, years in by_country(df).items()}
 
 
 def _get_fx_ppp_sync() -> dict:

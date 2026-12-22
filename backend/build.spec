@@ -35,7 +35,7 @@ _PACKAGES = [
     # Scientific / quant
     "numpy", "scipy", "pandas", "pyarrow", "arch", "statsmodels", "pandas_ta",
     # Data / finance sources
-    "yfinance", "fredapi", "pandas_datareader", "wbgapi", "imfp",
+    "yfinance", "fredapi", "pandas_datareader", "wbgapi",
     "dbnomics", "ecbdata", "eurostat", "wikitextparser", "edgar",
     "edgartools", "pycountry",
     # Persistence / IO / net

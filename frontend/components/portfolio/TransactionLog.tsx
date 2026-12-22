@@ -129,7 +129,7 @@ export function TransactionLog() {
     setSyncMsg(null);
     try {
       const res = await api.syncTransactions(transactions);
-      setSyncMsg(`Synced ${res.saved} transactions to server.`);
+      setSyncMsg(`Saved ${res.saved} transactions to server${res.deleted ? `, removed ${res.deleted}` : ""}.`);
     } catch {
       setSyncMsg("Sync failed — server may be unavailable.");
     } finally {
@@ -273,10 +273,10 @@ export function TransactionLog() {
         </button>
         <button
           onClick={handleSync}
-          disabled={syncing || transactions.length === 0}
+          disabled={syncing}
           className="px-3 py-1.5 text-xs font-medium rounded-lg bg-surface-alt border border-border text-text-secondary hover:text-text-primary disabled:opacity-50"
         >
-          {syncing ? "Syncing…" : "Save to Server"}
+          {syncing ? "Syncing…" : transactions.length === 0 ? "Clear server copy" : "Save to Server"}
         </button>
         <button
           onClick={handleServerLoad}

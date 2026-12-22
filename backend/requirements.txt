@@ -6,7 +6,6 @@ fredapi
 wbgapi
 ecbdata
 pandas-datareader
-imfp
 dbnomics
 httpx
 pandas

@@ -2,7 +2,7 @@
 
 Aggregates four event streams into a unified calendar:
   - Macro: central-bank meetings (cb_meetings.json) + FRED release dates + Finnhub economic calendar
-  - Earnings: per-ticker yfinance earnings_dates fan-out over an index universe
+  - Earnings: yfinance earnings_dates per index member, stored by the fetcher
   - Dividends: per-ticker yfinance ex-dividend dates
   - IPOs: Finnhub IPO calendar
 
@@ -12,14 +12,13 @@ default to None so callers never need to guard for missing keys.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import pandas as pd
-import requests
 import yfinance as yf
 
+from .. import fetcher, yahoo_info
 from .. import provenance as pv
-from ..cache import cached
+from ..cache import cached, mark_incomplete
 from ..config import FINNHUB_API_KEY, FRED_API_KEY
 from ..services import cb_meetings
 from ..services import constituents as _constituents
@@ -126,143 +125,54 @@ def _ts_to_date(ts) -> str | None:
         return None
 
 
-def _fetch_ticker_events(sym: str) -> dict:
-    """Fetch earnings and dividend events for a single ticker via yfinance.
+def fetch_earnings(sym: str) -> list[dict]:
+    """A symbol's earnings events from Yahoo. Runs on the fetcher thread; an error propagates, so it is retried."""
+    df = yf.Ticker(sym).earnings_dates
+    out: list[dict] = []
+    if df is None or df.empty:
+        return out
 
-    Returns {"earnings": [...], "dividends": [...]} with the common event schema.
-    Never raises; on any failure returns empty lists.
-    """
-    earnings_events: list[dict] = []
-    dividend_events: list[dict] = []
+    def num(row, *names):  # column names vary across yfinance versions
+        v = next((row[n] for n in names if n in df.columns), None)
+        return None if v is None or pd.isna(v) else float(v)
 
-    try:
-        ticker = yf.Ticker(sym)
-
-        # --- Earnings dates ------------------------------------------------
-        try:
-            df = ticker.earnings_dates
-            if df is not None and not df.empty:
-                for ts, row in df.iterrows():
-                    date_str = _ts_to_date(ts)
-                    if not date_str:
-                        continue
-
-                    # Column names vary across yfinance versions; be defensive.
-                    def _col(df, *names):
-                        for n in names:
-                            if n in df.columns:
-                                return n
-                        return None
-
-                    est_col = _col(df, "EPS Estimate", "Earnings Estimate", "epsEstimate")
-                    rep_col = _col(df, "Reported EPS", "EPS Actual", "epsActual")
-                    surp_col = _col(df, "Surprise(%)", "Surprise", "surprisePct")
-
-                    eps_est = None
-                    eps_act = None
-                    surp_pct = None
-                    beat_miss = None
-
-                    try:
-                        if est_col:
-                            v = row[est_col]
-                            eps_est = None if pd.isna(v) else float(v)
-                    except Exception:
-                        pass
-
-                    try:
-                        if rep_col:
-                            v = row[rep_col]
-                            eps_act = None if pd.isna(v) else float(v)
-                    except Exception:
-                        pass
-
-                    try:
-                        if surp_col:
-                            v = row[surp_col]
-                            surp_pct = None if pd.isna(v) else float(v)
-                    except Exception:
-                        pass
-
-                    # Beat/miss logic
-                    if eps_act is not None and eps_est is not None:
-                        if eps_act > eps_est:
-                            beat_miss = "beat"
-                        elif eps_act < eps_est:
-                            beat_miss = "miss"
-                        else:
-                            beat_miss = "inline"
-
-                    earnings_events.append(_event(
-                        date=date_str,
-                        category="earnings",
-                        title=sym,
-                        ticker=sym,
-                        epsEstimate=eps_est,
-                        epsActual=eps_act,
-                        surprisePct=surp_pct,
-                        beatMiss=beat_miss,
-                    ))
-        except Exception:
-            pass
-
-        # --- Ex-dividend date ----------------------------------------------
-        try:
-            info = ticker.info or {}
-            ex_div_ts = info.get("exDividendDate")
-            if ex_div_ts:
-                date_str = _ts_to_date(ex_div_ts)
-                if date_str:
-                    div_amount = None
-                    try:
-                        v = info.get("dividendRate")
-                        div_amount = None if v is None else float(v)
-                    except Exception:
-                        pass
-                    dividend_events.append(_event(
-                        date=date_str,
-                        category="dividend",
-                        title=sym,
-                        ticker=sym,
-                        amount=div_amount,
-                    ))
-        except Exception:
-            pass
-
-    except Exception:
-        pass
-
-    return {"earnings": earnings_events, "dividends": dividend_events}
+    for ts, row in df.iterrows():
+        day = _ts_to_date(ts)
+        if not day:
+            continue
+        est = num(row, "EPS Estimate", "Earnings Estimate", "epsEstimate")
+        act = num(row, "Reported EPS", "EPS Actual", "epsActual")
+        beat = None if est is None or act is None else "beat" if act > est else "miss" if act < est else "inline"
+        out.append(_event(date=day, category="earnings", title=sym, ticker=sym, epsEstimate=est, epsActual=act,
+                          surprisePct=num(row, "Surprise(%)", "Surprise", "surprisePct"), beatMiss=beat))
+    return out
 
 
-# ---------------------------------------------------------------------------
-# Internal fan-out (shared by earnings + dividends)
-# ---------------------------------------------------------------------------
+def _dividends(sym: str, info: dict) -> list[dict]:
+    day = _ts_to_date(info["exDividendDate"]) if info.get("exDividendDate") else None
+    if not day:
+        return []
+    rate = info.get("dividendRate")
+    return [_event(date=day, category="dividend", title=sym, ticker=sym, amount=None if rate is None else float(rate))]
 
-@cached("all_ticker_events")
+
 def _all_ticker_events(index: str, start: str, end: str) -> dict[str, dict]:
-    """Fan-out _fetch_ticker_events over all index constituents (max 10 threads).
+    """Stored earnings and ex-dividend dates of an index's members, filtered to the range.
 
-    Returns {symbol: {"earnings": [...], "dividends": [...]}} filtered to range.
+    Reads the store only: opening the page used to make about two Yahoo calls per
+    member and wait for all of them. The fetcher fills what is missing.
     """
     members = _constituents.get_constituents(index)
     if not members:
         return {}
 
-    # Build symbol->name map for title enrichment
     name_map = {m["symbol"]: m["name"] for m in members}
-    symbols = list(name_map.keys())
-
-    raw: dict[str, dict] = {}
-    with ThreadPoolExecutor(max_workers=10) as ex:
-        futures = {ex.submit(_fetch_ticker_events, sym): sym for sym in symbols}
-        for fut in as_completed(futures):
-            sym = futures[fut]
-            try:
-                result = fut.result()
-                raw[sym] = result
-            except Exception:
-                raw[sym] = {"earnings": [], "dividends": []}
+    pending = fetcher.request_earnings(name_map) + fetcher.request_yahoo_info(name_map)
+    if pending:
+        mark_incomplete()
+    earned, infos = yahoo_info.stored(name_map, "earnings"), yahoo_info.stored(name_map)
+    raw = {sym: {"earnings": earned[sym][0]["events"] if sym in earned else [],
+                 "dividends": _dividends(sym, infos[sym][0]) if sym in infos else []} for sym in name_map}
 
     # Filter to date range and enrich titles with company name
     filtered: dict[str, dict] = {}

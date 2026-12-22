@@ -1,8 +1,7 @@
-"""World Bank source via wbgapi. Broad 200+ country coverage."""
+"""World Bank source (stored CSV downloads, see bulk_data_service). Broad 200+ country coverage."""
 from __future__ import annotations
 
 import asyncio
-import pandas as pd
 
 from ..cache import async_cached
 from ..config import iso2_to_iso3, COUNTRY_NAMES
@@ -68,42 +67,6 @@ INDICATOR_MAP = {
 }
 
 
-# Series that live outside World Development Indicators (wbgapi's default
-# database). 32 = Global Financial Development, last updated 2022, so these
-# end in 2021.
-WB_DATABASE: dict[str, int] = {"GFDD.SI.01": 32}
-
-
-def _fetch_sync(series_id: str, iso3_list: list[str], start: int, end: int) -> dict:
-    import wbgapi as wb
-    df = wb.data.DataFrame(
-        series_id, economy=iso3_list, time=range(start, end + 1),
-        labels=False, skipBlanks=True, db=WB_DATABASE.get(series_id),
-    )
-    return _parse(df)
-
-
-def _parse(df: pd.DataFrame) -> dict[str, list[tuple[int, float]]]:
-    """Return {iso3: [(year, value)]}."""
-    out: dict[str, list[tuple[int, float]]] = {}
-    if df is None or df.empty:
-        return out
-    # wbgapi: rows = economies, columns = 'YR2000'...
-    for economy, row in df.iterrows():
-        points: list[tuple[int, float]] = []
-        for col, val in row.items():
-            year = str(col).replace("YR", "")
-            try:
-                y = int(year)
-                if pd.notna(val):
-                    points.append((y, float(val)))
-            except (ValueError, TypeError):
-                continue
-        if points:
-            out[str(economy)] = sorted(points)
-    return out
-
-
 @async_cached("wb_fetch")
 async def fetch(indicator_key: str, countries: tuple[str, ...],
                 start: int, end: int) -> list[SeriesResult]:
@@ -113,26 +76,9 @@ async def fetch(indicator_key: str, countries: tuple[str, ...],
     iso3_to_iso2 = {iso2_to_iso3(c): c for c in countries}
     iso3_list = list(iso3_to_iso2.keys())
 
-    # Try bulk data first
-    try:
-        from ..services.bulk_data_service import load_worldbank
-        bulk = await asyncio.to_thread(load_worldbank, indicator_key, iso3_list, start, end)
-        if bulk is not None and not bulk.empty:
-            out: dict[str, list[tuple[int, float]]] = {}
-            for _, row in bulk.iterrows():
-                iso3 = str(row["iso3"])
-                try:
-                    out.setdefault(iso3, []).append((int(row["year"]), float(row["value"])))
-                except (ValueError, TypeError):
-                    continue
-            parsed = {k: sorted(v) for k, v in out.items()}
-        else:
-            raise Exception("bulk data not available")
-    except Exception:
-        try:
-            parsed = await asyncio.to_thread(_fetch_sync, series_id, iso3_list, start, end)
-        except Exception:
-            return []
+    from ..services.bulk_data_service import by_country, load_worldbank
+    df = await asyncio.to_thread(load_worldbank, indicator_key, iso3_list, start, end)
+    parsed = {iso3: sorted(years.items()) for iso3, years in by_country(df).items()}
 
     results: list[SeriesResult] = []
     for iso3, points in parsed.items():

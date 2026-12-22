@@ -13,19 +13,27 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from yfinance.exceptions import YFRateLimitError
 
 from . import rate_limit, store
+from .middleware import page_activity
 
 logger = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3        # a task that failed this often stays in the queue as failed
+START_DELAY = 3.0       # seconds after boot, so the first page load goes first
+PAGE_WAIT = 3.0         # seconds a download batch lets a page finish first
+PARALLEL = 6            # per-symbol downloads at once (the Yahoo buckets still cap the rate)
+PER_SYMBOL = ("history", "earnings", "yahoo_info")
+WANTED_MAX = 30         # a page asking for more symbols than this is loading an index, not a ticker
 IDLE_WAIT = 5.0         # seconds to sleep when the queue is empty
 HEALTH_EVERY = 60.0     # seconds between request-log updates while idle (pages call Yahoo too)
 UNIVERSE_MAX_AGE = timedelta(days=7)
+UPKEEP_RETRY = 30.0     # seconds before a failed upkeep pass is tried again
 STALE_CHECK_EVERY = 3600.0  # seconds between looks for symbols that missed a session's bar
 ET = ZoneInfo("America/New_York")
 INDEXES = ("sp500", "ndx", "dow")
@@ -71,6 +79,25 @@ def enqueue(kind: str, key: str, priority: int = PRIORITY_HISTORY, retry_failed:
     _wake.set()
 
 
+def _enqueue_wanted(kind: str, keys: list[str]) -> None:
+    """Queue what a page is waiting for, in one transaction (a page can miss 500 symbols).
+
+    The few symbols a user is looking at go ahead of a whole index, which a
+    treemap or screener asks for: otherwise one ticker waits behind 500 others.
+    """
+    if not keys:
+        return
+    whole_index = len(keys) > WANTED_MAX or rate_limit.is_bulk()
+    priority = PRIORITY_HISTORY if whole_index else PRIORITY_ON_DEMAND
+    with store.connect() as conn:
+        conn.executemany(
+            "INSERT INTO fetch_queue (kind, key, priority, created_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (kind, key) DO UPDATE SET priority = excluded.priority "
+            "WHERE excluded.priority < fetch_queue.priority",
+            [(kind, k, priority, _now()) for k in keys])
+    _wake.set()
+
+
 def request_history(symbols) -> list[str]:
     """Queue history for requested symbols that aren't stored; returns the ones
     still pending. A symbol whose fetch already failed (Yahoo has no data, e.g.
@@ -89,8 +116,28 @@ def request_history(symbols) -> list[str]:
             f"SELECT key FROM fetch_queue WHERE kind = 'history' AND attempts >= ? AND key IN ({marks})",
             (MAX_ATTEMPTS, *syms))}
     missing = [s for s in syms if s not in have and s not in failed]
-    for sym in missing:
-        enqueue("history", sym, PRIORITY_ON_DEMAND, retry_failed=False)
+    _enqueue_wanted("history", missing)
+    return missing
+
+
+def _request_docs(kind: str, symbols, doc_kind: str, max_age: timedelta | None = None) -> list[str]:
+    from . import yahoo_info
+
+    syms = list(dict.fromkeys(symbols))
+    if not syms:
+        return []
+    have = yahoo_info.stored(syms, doc_kind)
+    marks = ", ".join("?" * len(syms))
+    with store.connect() as conn:
+        failed = {r[0] for r in conn.execute(
+            f"SELECT key FROM fetch_queue WHERE kind = ? AND attempts >= ? AND key IN ({marks})",
+            (kind, MAX_ATTEMPTS, *syms))}
+    missing = [s for s in syms if s not in have and s not in failed]
+    old = []
+    if max_age is not None:
+        limit = (datetime.now(timezone.utc) - max_age).strftime("%Y-%m-%dT%H:%M:%SZ")
+        old = [s for s in syms if s in have and s not in failed and have[s][1] < limit]
+    _enqueue_wanted(kind, missing + old)
     return missing
 
 
@@ -98,29 +145,23 @@ def request_yahoo_info(symbols) -> list[str]:
     """Queue Yahoo's company fields for requested symbols that have none stored;
     returns the ones still pending (a symbol whose fetch failed is not pending).
     Read path: writes the queue only."""
-    from . import yahoo_info
+    return _request_docs("yahoo_info", symbols, "info")
 
-    syms = list(dict.fromkeys(symbols))
-    if not syms:
-        return []
-    have = yahoo_info.stored(syms)
-    marks = ", ".join("?" * len(syms))
+
+def request_earnings(symbols) -> list[str]:
+    """Queue earnings dates that are missing or over three days old; returns the missing ones."""
+    return _request_docs("earnings", symbols, "earnings", max_age=timedelta(days=3))
+
+
+def _next_tasks() -> list[tuple[int, str, str]]:
+    """The next task, or up to PARALLEL of them when it is a per-symbol download."""
     with store.connect() as conn:
-        failed = {r[0] for r in conn.execute(
-            f"SELECT key FROM fetch_queue WHERE kind = 'yahoo_info' AND attempts >= ? AND key IN ({marks})",
-            (MAX_ATTEMPTS, *syms))}
-    missing = [s for s in syms if s not in have and s not in failed]
-    for sym in missing:
-        enqueue("yahoo_info", sym, PRIORITY_ON_DEMAND, retry_failed=False)
-    return missing
-
-
-def _next_task() -> tuple[int, str, str] | None:
-    with store.connect() as conn:
-        return conn.execute(
-            "SELECT id, kind, key FROM fetch_queue WHERE attempts < ? ORDER BY priority, id LIMIT 1",
-            (MAX_ATTEMPTS,),
-        ).fetchone()
+        rows = conn.execute(
+            "SELECT id, kind, key FROM fetch_queue WHERE attempts < ? "
+            "ORDER BY priority, kind <> 'history', id LIMIT ?", (MAX_ATTEMPTS, PARALLEL)).fetchall()
+    if rows and rows[0][1] in PER_SYMBOL:
+        return [r for r in rows if r[1] == rows[0][1]]
+    return rows[:1]
 
 
 def _finish(task_id: int) -> None:
@@ -187,6 +228,7 @@ def run_universe(_key: str) -> int:
     store.upsert("index_membership", membership, ("index_name", "symbol", "start"))
     _mark_success("constituents")
     queue_ciks()  # new members need their CIK for SEC fundamentals
+    queue_missed_quotes()  # first start: quotes before the long history backfill
 
     with store.connect() as conn:
         missing = [r[0] for r in conn.execute(
@@ -212,21 +254,25 @@ def run_history(symbol: str) -> int:
     if df is None or df.empty:
         raise RuntimeError(f"no history for {symbol}")  # never store an empty result
 
-    def num(row, col):
-        v = row.get(col)
-        return None if v is None or v != v else float(v)
+    # Whole columns at once: row by row took longer than the download and held the GIL.
+    def column(name: str) -> list:
+        if name not in df:
+            return [None] * len(df)
+        return [None if v != v else v for v in df[name].astype(float).tolist()]
 
-    bars, actions = [], []
-    for ts, row in df.iterrows():
-        day = ts.date().isoformat()
-        bars.append(dict(symbol=symbol, date=day, open=num(row, "Open"), high=num(row, "High"),
-                         low=num(row, "Low"), close=num(row, "Close"),
-                         adj_close=num(row, "Adj Close"), volume=num(row, "Volume")))
-        for col, kind in (("Dividends", "dividend"), ("Stock Splits", "split")):
-            v = num(row, col)
-            if v:
-                actions.append(dict(symbol=symbol, date=day, type=kind, value=v))
-    store.upsert("price_daily", bars, ("symbol", "date"))
+    days = [d.isoformat() for d in df.index.date]
+    fields = ("Open", "High", "Low", "Close", "Adj Close", "Volume")
+    bars = list(zip([symbol] * len(df), days, *(column(f) for f in fields)))
+    actions = [dict(symbol=symbol, date=day, type=kind, value=v)
+               for name, kind in (("Dividends", "dividend"), ("Stock Splits", "split"))
+               for day, v in zip(days, column(name)) if v]
+    with store.connect() as conn:
+        conn.executemany(
+            "INSERT INTO price_daily (symbol, date, open, high, low, close, adj_close, volume) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (symbol, date) DO UPDATE SET open=excluded.open, "
+            "high=excluded.high, low=excluded.low, close=excluded.close, adj_close=excluded.adj_close, "
+            "volume=excluded.volume WHERE excluded.adj_close IS NOT price_daily.adj_close "
+            "OR excluded.close IS NOT price_daily.close OR excluded.volume IS NOT price_daily.volume", bars)
     store.upsert("corporate_action", actions, ("symbol", "date", "type"))
     with store.connect() as conn:
         conn.execute(
@@ -280,6 +326,7 @@ def run_frames(day: str) -> int:
     """Nightly: ~10 SEC frames calls; queue companyfacts for every tracked CIK
     that has filed something not stored yet. Returns the number queued."""
     from datetime import date
+
     from . import sec_fundamentals
     from .sources import source_sec
 
@@ -335,11 +382,20 @@ def run_analyst(symbol: str) -> int:
     return 1
 
 
+def run_earnings(symbol: str) -> int:
+    """Store one symbol's earnings dates with EPS estimate, reported EPS and surprise."""
+    from . import yahoo_info
+    from .services import calendar_service
+
+    events = calendar_service.fetch_earnings(symbol)
+    yahoo_info.put("earnings", symbol, {"events": events})
+    return len(events)
+
+
 # Scheduled jobs that call Yahoo: APScheduler queues them, this thread runs them (plan §2.2).
 def _scheduled_jobs() -> dict[str, Callable[[], object]]:
     from .services import jobs, screener_service
     return {
-        "refresh_fx_rates": jobs.refresh_fx_rates,              # G10 FX closes -> fx_daily
         "record_daily_snapshots": jobs.record_daily_snapshots,  # SPY put/call + IV30 (options chains)
         "screener_warm_all": screener_service.warm_all,         # store-only since Phase 68
     }
@@ -375,6 +431,7 @@ HANDLERS: dict[str, Callable[[str], int]] = {
     "frames": run_frames,
     "yahoo_info": run_yahoo_info,
     "analyst": run_analyst,
+    "earnings": run_earnings,
     "job": run_job,
     "summaries": run_summaries,
 }
@@ -399,6 +456,31 @@ def queue_history_rotation(today: datetime | None = None) -> None:
         enqueue("history", sym, PRIORITY_HISTORY)
 
 
+def last_session_end(now: datetime | None = None) -> datetime:
+    """18:00 ET on the last weekday whose close passes are done."""
+    due = (now or datetime.now(timezone.utc)).astimezone(ET)
+    due = (due if due.hour >= 18 else due - timedelta(days=1)).replace(hour=18, minute=0, second=0, microsecond=0)
+    while due.weekday() > 4:
+        due -= timedelta(days=1)
+    return due
+
+
+def queue_missed_quotes(now: datetime | None = None) -> bool:
+    """Fetch quotes when the stored ones predate the last close, whatever the hour.
+
+    The scheduled snapshots only run in US market hours; someone who opens the
+    app at other times would otherwise never get a quote or a market cap.
+    """
+    done_at = last_session_end(now).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with store.connect() as conn:
+        ready, latest = conn.execute("SELECT EXISTS (SELECT 1 FROM index_membership), "
+                                     "(SELECT MAX(fetched_at) FROM quote_latest)").fetchone()
+    if not ready or (latest and latest >= done_at):
+        return False
+    enqueue("snapshot", "intraday", PRIORITY_SNAPSHOT)
+    return True
+
+
 def queue_stale_history(now: datetime | None = None) -> int:
     """Re-fetch symbols that missed the last completed session's bar.
 
@@ -407,10 +489,7 @@ def queue_stale_history(now: datetime | None = None) -> int:
     18:00 ET, after the regular close passes. A symbol already re-fetched since is
     skipped: Yahoo has no newer bar for it (a holiday, a delisting).
     """
-    due = (now or datetime.now(timezone.utc)).astimezone(ET)
-    due = (due if due.hour >= 18 else due - timedelta(days=1)).replace(hour=18, minute=0, second=0, microsecond=0)
-    while due.weekday() > 4:
-        due -= timedelta(days=1)
+    due = last_session_end(now)
     done_at = due.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     with store.connect() as conn:
         syms = [r[0] for r in conn.execute(
@@ -552,39 +631,54 @@ _current: str | None = None
 
 
 def run_one() -> bool:
-    """Run the next queued task. Returns False when the queue is empty."""
+    """Run the next queued task; per-symbol downloads run several at a time. False when the queue is empty."""
     global _current
-    task = _next_task()
-    if task is None:
+    tasks = _next_tasks()
+    if not tasks:
         return False
+    _current = f"{tasks[0][1]}:{tasks[0][2]}"
+    try:
+        if len(tasks) == 1:
+            waits = [_run_task(tasks[0])]
+        else:
+            with ThreadPoolExecutor(len(tasks), thread_name_prefix="fetch") as pool:
+                waits = list(pool.map(_run_task, tasks))
+    finally:
+        _current = None
+    record_source_health()
+    if any(waits):
+        _stop.wait(max(waits))
+    return True
+
+
+def _run_task(task: tuple[int, str, str]) -> float:
+    """Run one task. Returns the seconds to pause first when its source's circuit is open, else 0."""
     task_id, kind, key = task
     handler = HANDLERS.get(kind)
     if handler is None:
         _fail(task_id, f"unknown task kind {kind!r}")
-        return True
-    _current = f"{kind}:{key}"
+        return 0.0
     try:
         with rate_limit.bulk():
             rows = handler(key)
         _finish(task_id)
-        record_source_health()
         logger.info("fetcher: %s %s -> %d rows", kind, key, rows)
     except YFRateLimitError:
         # A circuit (Yahoo or SEC) is open: wait it out without spending the task's attempts.
-        record_source_health()
         wait = max((st["openForSeconds"] for st in rate_limit.status().values()), default=30.0)
         logger.warning("fetcher: %s rate-limited; pausing %.0f s", kind, wait)
-        _stop.wait(max(wait, 1.0))
+        return max(wait, 1.0)
     except Exception as exc:
         _fail(task_id, f"{type(exc).__name__}: {exc}")
-        record_source_health()
         logger.warning("fetcher: %s %s failed: %s", kind, key, exc)
-    finally:
-        _current = None
-    return True
+    return 0.0
 
 
 def _queue_startup_work() -> None:
+    with store.connect() as conn:  # nobody is waiting any more for what was asked for last time
+        conn.execute("UPDATE fetch_queue SET priority = ? WHERE priority = ? AND kind IN ('history', 'yahoo_info', 'earnings')",
+                     (PRIORITY_HISTORY, PRIORITY_ON_DEMAND))
+    queue_snapshot()  # in market hours: don't wait for the next quarter hour
     universe_at = _last_success("constituents")
     if universe_at is None or datetime.now(timezone.utc) - universe_at > UNIVERSE_MAX_AGE:
         queue_universe()
@@ -603,23 +697,31 @@ def _loop(start_delay: float) -> None:
         return
     logged = time.monotonic()
     started = False
-    stale_checked: float | None = None
+    next_upkeep = 0.0
     while not _stop.is_set():
-        try:
-            if not started:  # inside the guard: a locked DB at boot must not end the thread
-                _queue_startup_work()
-                started = True
-            if stale_checked is None or time.monotonic() - stale_checked > STALE_CHECK_EVERY:
+        if time.monotonic() >= next_upkeep:
+            # Its own guard: a failing check (or a DB locked at boot) must not stop the downloads.
+            try:
+                if not started:
+                    _queue_startup_work()
+                    started = True
                 revive_offline_failures()
+                queue_missed_quotes()
                 queue_stale_history()
-                stale_checked = time.monotonic()
+                next_upkeep = time.monotonic() + STALE_CHECK_EVERY
+            except Exception:
+                logger.exception("fetcher upkeep failed; retrying in %.0f s", UPKEEP_RETRY)
+                next_upkeep = time.monotonic() + UPKEEP_RETRY
+        page_activity.idle.wait(PAGE_WAIT)
+        try:
             busy = run_one()
             if not busy and time.monotonic() - logged > HEALTH_EVERY:
                 record_source_health()
                 logged = time.monotonic()
         except Exception as exc:  # the DB itself failed; don't spin
             logger.error("fetcher loop error: %s", exc)
-            busy = False
+            _stop.wait(IDLE_WAIT)
+            continue
         if not busy:
             _wake.wait(IDLE_WAIT)
             _wake.clear()

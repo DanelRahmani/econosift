@@ -45,11 +45,3 @@ async def wiki_terms(
         "category": category,
     }
 
-
-@router.get("/term/{slug}")
-async def wiki_term(slug: str):
-    """Get a single term by its URL slug."""
-    for t in TERMS:
-        if t["slug"] == slug:
-            return {"term": t, "found": True}
-    return {"term": None, "found": False}

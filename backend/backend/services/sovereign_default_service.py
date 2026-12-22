@@ -16,7 +16,6 @@ import logging
 from datetime import date
 
 import numpy as np
-from scipy import optimize, special, stats
 
 from .. import provenance as pv
 from ..cache import async_cached
@@ -116,6 +115,7 @@ TL_RED = 20.0     # score >= 20 = red, 5–20 = yellow
 
 def _sigmoid(z):
     """Logistic sigmoid function."""
+    from scipy import special
     return special.expit(z)
 
 
@@ -239,6 +239,8 @@ async def get_default_probabilities() -> dict:
     Returns {model: {...}, countries: [{iso3, name, score, rank, signal}], asOf, source}.
     Scores are 0–100 (100 x model sigmoid output); read as a ranking, not a default probability.
     """
+    from scipy import optimize
+    from scipy import stats
     from . import atlas_service
     from ..config import ISO2_TO_ISO3, COUNTRY_NAMES
 

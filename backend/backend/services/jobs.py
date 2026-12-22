@@ -7,8 +7,10 @@ time.  APScheduler startup failures are swallowed so they never crash FastAPI.
 from __future__ import annotations
 
 import logging
+import threading
+import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger(__name__)
 
@@ -31,14 +33,6 @@ def _get_session():
 
 def _now_utc() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
-def _safe_float(v) -> float | None:
-    try:
-        f = float(v)
-        return None if f != f else f  # reject NaN
-    except (TypeError, ValueError):
-        return None
 
 
 # ---------------------------------------------------------------------------
@@ -89,84 +83,6 @@ def log_job_failure(job_id: str, error: str) -> None:
 # ---------------------------------------------------------------------------
 
 _cached_tickers: list[str] | None = None
-
-
-# ---------------------------------------------------------------------------
-# Job: refresh_fx_rates
-# ---------------------------------------------------------------------------
-
-def refresh_fx_rates() -> None:
-    """Fetch last 5 days of G10 FX spot rates from yfinance and upsert into fx_daily."""
-    job_id = log_job_start("refresh_fx_rates")
-    try:
-        import yfinance as yf
-        from .. import store
-
-        G10_PAIRS = [
-            ("EUR", "USD"), ("GBP", "USD"), ("JPY", "USD"), ("CHF", "USD"),
-            ("AUD", "USD"), ("NZD", "USD"), ("CAD", "USD"), ("NOK", "USD"), ("SEK", "USD"),
-        ]
-        values: list[dict] = []
-        for base, quote in G10_PAIRS:
-            try:
-                ticker_sym = f"{base}{quote}=X"
-                t = yf.Ticker(ticker_sym)
-                hist = t.history(period="5d")
-                if hist.empty:
-                    continue
-                for date_idx, row in hist.iterrows():
-                    date_val = date_idx.date() if hasattr(date_idx, "date") else date_idx
-                    values.append(dict(
-                        base=base,
-                        quote=quote,
-                        date=date_val.isoformat(),
-                        rate=_safe_float(row.get("Close")),
-                    ))
-            except Exception as exc:
-                logger.debug("refresh_fx_rates skip %s/%s: %s", base, quote, exc)
-                continue
-        rows = store.upsert("fx_daily", values, ("base", "quote", "date"))
-
-        log_job_success(job_id, rows)
-        logger.info("refresh_fx_rates: %d rows updated", rows)
-    except Exception as exc:
-        logger.error("refresh_fx_rates failed: %s", exc)
-        log_job_failure(job_id, str(exc))
-
-
-# ---------------------------------------------------------------------------
-# Job: refresh_daily_macro
-# ---------------------------------------------------------------------------
-
-def refresh_daily_macro() -> None:
-    """Fetch key FRED macro indicators and upsert into macro_series (US only)."""
-    job_id = log_job_start("refresh_daily_macro")
-    try:
-        from .. import store
-        from .macro_expansion_service import _fetch_fred_series_sync
-        from datetime import date as _date, timedelta
-
-        today = _date.today()
-        series_ids = [
-            "CPIAUCSL", "UNRATE", "GDPC1", "FEDFUNDS", "DGS10",
-            "PAYEMS", "M2SL", "INDPRO", "MORTGAGE30US", "CSUSHPINSA",
-        ]
-        start_str = (today - timedelta(days=90)).isoformat()
-        raw = _fetch_fred_series_sync(series_ids, start=start_str)
-
-        values = [
-            dict(series=indicator_id, country="US", date=pt["date"], value=pt["value"], source="FRED")
-            for indicator_id, points in raw.items()
-            for pt in points
-            if pt.get("value") is not None
-        ]
-        rows = store.upsert("macro_series", values, ("series", "country", "date"))
-
-        log_job_success(job_id, rows)
-        logger.info("refresh_daily_macro: %d rows updated", rows)
-    except Exception as exc:
-        logger.error("refresh_daily_macro failed: %s", exc)
-        log_job_failure(job_id, str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -229,9 +145,19 @@ def record_daily_snapshots() -> None:
 # stampeded Yahoo together with the user's first page load, and nothing
 # reads their tables yet. Boot runs only the non-Yahoo jobs, staggered.
 MARKET_TZ = "America/New_York"
-STARTUP_DELAY = 120   # seconds after boot before the first startup job
-STARTUP_GAP = 300     # seconds between startup jobs
-STARTUP_JOBS = (refresh_daily_macro, refresh_bulk_data)
+STARTUP_DELAY = 10            # seconds after boot before the bulk download is checked
+BULK_MAX_AGE = timedelta(days=7)
+
+
+def bulk_data_due() -> bool:
+    """True when the World Bank and IMF data was never stored or is over a week old.
+
+    The Sunday 04:00 job alone misses anyone whose computer is off then.
+    """
+    from .. import store
+    stored = [store.series_stored_at(s) for s in ("wb_gdp_growth", "imf_gdp_growth")]
+    limit = (datetime.now(timezone.utc) - BULK_MAX_AGE).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return any(at is None or at < limit for at in stored)
 
 
 def start_scheduler():
@@ -303,21 +229,6 @@ def start_scheduler():
             max_instances=1,
             replace_existing=True,
         )
-        # Yahoo jobs run on the fetcher thread: these only queue them.
-        scheduler.add_job(
-            partial(fetcher.queue_job, "refresh_fx_rates"),
-            CronTrigger(hour="6,17,21", minute=0, timezone=MARKET_TZ),
-            id="refresh_fx_rates",
-            max_instances=1,
-            replace_existing=True,
-        )
-        scheduler.add_job(
-            refresh_daily_macro,
-            CronTrigger(hour=18, minute=0),
-            id="refresh_daily_macro",
-            max_instances=1,
-            replace_existing=True,
-        )
         scheduler.add_job(
             refresh_bulk_data,
             CronTrigger(day_of_week="sun", hour=4, minute=0),
@@ -345,21 +256,14 @@ def start_scheduler():
         scheduler.start()
         logger.info("APScheduler started with %d jobs", len(scheduler.get_jobs()))
 
-        # Run the non-Yahoo jobs once after boot, staggered, so tables fill
-        # without competing with the first page loads.
-        import threading
-        def _run_startup_jobs():
-            import time as _time
-            _time.sleep(STARTUP_DELAY)
-            for i, fn in enumerate(STARTUP_JOBS):
-                if i:
-                    _time.sleep(STARTUP_GAP)
-                try:
-                    logger.info("Running startup job: %s", fn.__name__)
-                    fn()
-                except Exception as exc:
-                    logger.warning("Startup job %s failed: %s", fn.__name__, exc)
-        threading.Thread(target=_run_startup_jobs, daemon=True).start()
+        def _startup_bulk():
+            time.sleep(STARTUP_DELAY)
+            try:
+                if bulk_data_due():
+                    refresh_bulk_data()
+            except Exception as exc:
+                logger.warning("Startup bulk download failed: %s", exc)
+        threading.Thread(target=_startup_bulk, daemon=True).start()
 
         return scheduler
     except ImportError:

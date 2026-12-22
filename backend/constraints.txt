@@ -34,7 +34,6 @@ httpx==0.28.1
 httpxthrottlecache==0.7.0
 humanize==4.16.0
 idna==3.20
-imfp==1.1.4
 iniconfig==2.3.1
 jinja2==3.1.6
 joblib==1.6.0
