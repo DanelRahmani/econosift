@@ -13,7 +13,7 @@ Notes:
   * onedir (not onefile) — far more reliable for the heavy native stack
     (numpy/scipy/pyarrow MKL DLLs) and makes missing files obvious.
   * We use collect_all() for every third-party package so submodules, data
-    files (pycountry ISO DBs, financedatabase/edgar CSVs, certifi cacert.pem …)
+    files (pycountry ISO DBs, edgar CSVs, certifi cacert.pem …)
     and native binaries are all captured — the previous hand-listed
     hiddenimports missed most of these, which caused the module-import crashes.
   * console/UPX are debug-friendly for bring-up: console=True so startup errors
@@ -35,9 +35,9 @@ _PACKAGES = [
     # Scientific / quant
     "numpy", "scipy", "pandas", "pyarrow", "arch", "statsmodels", "pandas_ta",
     # Data / finance sources
-    "yfinance", "fredapi", "finnhub", "pandas_datareader", "wbgapi", "imfp",
+    "yfinance", "fredapi", "pandas_datareader", "wbgapi", "imfp",
     "dbnomics", "ecbdata", "eurostat", "wikitextparser", "edgar",
-    "edgartools", "financedatabase", "pycountry",
+    "edgartools", "pycountry",
     # Persistence / IO / net
     "sqlalchemy", "apscheduler", "openpyxl", "xlrd", "httpx", "httpcore", "requests",
     "certifi", "charset_normalizer", "urllib3", "idna", "dotenv", "tqdm",

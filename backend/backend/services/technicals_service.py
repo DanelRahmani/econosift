@@ -54,16 +54,6 @@ def _clean(v: Any) -> float | None:
         return None
 
 
-def _series_to_list(s: pd.Series, key: str) -> list[dict]:
-    """Convert a named series with DatetimeIndex to [{date, key: value}]."""
-    out = []
-    for idx, val in s.items():
-        v = _clean(val)
-        if v is not None:
-            out.append({"date": str(idx.date()), key: v})
-    return out
-
-
 def _pivot_classic(high: float, low: float, close: float) -> dict:
     p = (high + low + close) / 3.0
     r1 = 2 * p - low

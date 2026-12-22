@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import logging
 import re
-import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -177,22 +176,6 @@ def get_market_caps(symbols: tuple[str, ...], one_per_issuer: bool = True) -> di
     if caps:
         cache.note_data_time(min(q["ts"] for s, q in quotes.items() if s in caps and q.get("ts")) or None)
     return _one_per_issuer(caps, shares) if one_per_issuer else caps
-
-
-def _retry_yf(fn, max_retries=2, delay=1.0):
-    """Call fn() with retries for transient yfinance errors (401, crumb, etc.)."""
-    for attempt in range(max_retries + 1):
-        try:
-            return fn()
-        except Exception as e:
-            msg = str(e).lower()
-            if attempt < max_retries and ("401" in msg or "crumb" in msg or "too many" in msg):
-                time.sleep(delay * (attempt + 1))
-                continue
-            if attempt == max_retries:
-                raise
-            return None  # non-retryable error, return None
-    return None
 
 
 def get_quote(ticker: str) -> dict:

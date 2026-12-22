@@ -56,14 +56,3 @@ def ipo_calendar(start: str, end: str) -> list[dict]:
         return []
     return data.get("ipoCalendar") or []
 
-
-@cached("finnhub_earnings_calendar")
-def earnings_calendar(start: str, end: str) -> list[dict]:
-    """Fetch earnings calendar from Finnhub.
-
-    Returns a list of earnings dicts or [] if unavailable.
-    """
-    data = _get("/calendar/earnings", {"from": start, "to": end})
-    if not isinstance(data, dict):
-        return []
-    return data.get("earningsCalendar") or []

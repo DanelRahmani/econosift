@@ -11,7 +11,6 @@ from datetime import datetime
 
 from .. import provenance as pv
 from ..cache import async_cached
-from ..config import FINNHUB_API_KEY
 
 log = logging.getLogger(__name__)
 
@@ -56,34 +55,6 @@ def _fetch_yf_short(ticker: str) -> dict | None:
         }
     except Exception as exc:
         log.debug("yfinance short interest failed for %s: %s", ticker, exc)
-        return None
-
-
-async def _fetch_finnhub_short(ticker: str) -> dict | None:
-    """Fetch short interest from Finnhub (premium tier only)."""
-    if not FINNHUB_API_KEY:
-        return None
-    try:
-        import httpx
-        async with httpx.AsyncClient(timeout=15) as client:
-            resp = await client.get(
-                f"{_BASE}/stock/short-interest",
-                params={"symbol": ticker, "token": FINNHUB_API_KEY},
-            )
-            if resp.status_code == 403:
-                return None  # premium only
-            resp.raise_for_status()
-            data = resp.json()
-            if isinstance(data, dict) and data:
-                si = data.get("shortPercent")
-                return {
-                    "shortPercent": round(si, 2) if si is not None else None,
-                    "daysToCover": data.get("daysToCover"),
-                    "settlementDate": data.get("settlementDate"),
-                }
-            return None
-    except Exception as exc:
-        log.debug("Finnhub short interest failed for %s: %s", ticker, exc)
         return None
 
 

@@ -47,20 +47,6 @@ def _percentile(value: float | None, peers: list[float], invert: bool = False) -
     return round(pct * 10.0, 2)
 
 
-def _threshold_score(value: float | None, thresholds: list[tuple[float, float]]) -> float | None:
-    """Map *value* to a 0–10 score via a list of (min_value, score) breakpoints.
-
-    Thresholds must be sorted descending by min_value.  The first entry whose
-    min_value ≤ value is used.
-    """
-    if value is None:
-        return None
-    for min_val, score in thresholds:
-        if value >= min_val:
-            return score
-    return thresholds[-1][1] if thresholds else None
-
-
 def _weighted_avg(components: list[dict]) -> float | None:
     """Weighted average of {score, weight} dicts, skipping None scores.
 

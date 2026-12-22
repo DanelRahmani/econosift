@@ -15,10 +15,6 @@ from . import yfinance_service as yfs
 from . import breadth_service, constituents
 
 
-def _names(index: str) -> dict[str, str]:
-    return {c["symbol"]: c["name"] for c in constituents.get_constituents(index)}
-
-
 @cached("movers")
 def top_movers(index: str = "sp500", limit: int = 10) -> dict:
     members = constituents.get_constituents(index)

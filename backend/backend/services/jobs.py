@@ -41,13 +41,6 @@ def _safe_float(v) -> float | None:
         return None
 
 
-def _safe_int(v) -> int | None:
-    try:
-        return int(v) if v is not None else None
-    except (TypeError, ValueError):
-        return None
-
-
 # ---------------------------------------------------------------------------
 # Job execution logging
 # ---------------------------------------------------------------------------
@@ -96,26 +89,6 @@ def log_job_failure(job_id: str, error: str) -> None:
 # ---------------------------------------------------------------------------
 
 _cached_tickers: list[str] | None = None
-
-
-def _get_all_tracked_tickers() -> list[str]:
-    """Return sorted union of S&P 500 + NDX + Dow 30 symbols (cached in-process)."""
-    global _cached_tickers
-    if _cached_tickers is not None:
-        return _cached_tickers
-
-    from .constituents import constituent_symbols
-
-    tickers: set[str] = set()
-    for index in ("sp500", "ndx", "dow"):
-        try:
-            syms = constituent_symbols(index)
-            tickers.update(syms)
-        except Exception as exc:
-            logger.warning("_get_all_tracked_tickers: could not fetch %s: %s", index, exc)
-
-    _cached_tickers = sorted(tickers)
-    return _cached_tickers
 
 
 # ---------------------------------------------------------------------------
