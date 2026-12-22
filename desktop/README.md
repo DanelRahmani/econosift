@@ -28,7 +28,7 @@ econosift (Tauri/Rust; `.exe` on Windows)
 ## Prerequisites (one-time)
 
 - **Python venv** at `backend/.venv` with deps installed:
-  `pip install -r backend/requirements.txt -r backend/requirements-build.txt`
+  `pip install -r backend/requirements.txt -r backend/requirements-build.txt -c backend/constraints.txt`
 - **Rust** (stable)
 - **Windows:** VS 2022 C++ Build Tools with the "Desktop development with C++" workload.
 - **Linux:** Tauri's Linux build dependencies, including WebKitGTK 4.1, GTK,

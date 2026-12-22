@@ -6,7 +6,7 @@ Produces `dist/econosift-backend/econosift-backend.exe` + `_internal/` folder th
 Tauri app bundles as a `resources` directory and spawns at startup.
 
 Usage:
-    pip install -r requirements.txt -r requirements-build.txt
+    pip install -r requirements.txt -r requirements-build.txt -c constraints.txt
     pyinstaller build.spec --noconfirm
 
 Notes:

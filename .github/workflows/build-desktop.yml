@@ -85,7 +85,7 @@ jobs:
 
       - name: Install backend deps
         working-directory: backend
-        run: pip install --disable-pip-version-check --retries 5 --timeout 60 -r requirements.txt -r requirements-build.txt
+        run: pip install --disable-pip-version-check --retries 5 --timeout 60 -r requirements.txt -r requirements-build.txt -c constraints.txt
 
       - name: Freeze backend (PyInstaller onedir)
         working-directory: backend
