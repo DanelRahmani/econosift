@@ -34,7 +34,7 @@ export function SectorIndustryDrillDown({ sector, data, loading }: Props) {
               {group.stocks.map((s) => (
                 <Link
                   key={s.symbol}
-                  href={`/markets?ticker=${encodeURIComponent(s.symbol)}`}
+                  href={`/markets?t=${encodeURIComponent(s.symbol)}`}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-alt hover:bg-accent/10 transition-colors text-xs font-mono"
                 >
                   <span className="text-text-primary">{s.symbol}</span>

@@ -4,6 +4,9 @@ from __future__ import annotations
 import logging
 import re
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import pandas as pd
 import yfinance as yf
 
@@ -206,8 +209,17 @@ def get_quote(ticker: str) -> dict:
     if row and row.get("price") is not None:
         if row.get("ts"):
             cache.note_data_time(float(row["ts"]))
+        change = row.get("change_pct")
+        if change is None and row.get("ts"):
+            # Chart-sourced quotes (ETFs, indices, FX) carry no change: use the last stored close before that day.
+            day = datetime.fromtimestamp(row["ts"], ZoneInfo("America/New_York")).date().isoformat()
+            with store.connect() as conn:
+                prev = conn.execute("SELECT close FROM price_daily WHERE symbol = ? AND date < ? AND close > 0 "
+                                    "ORDER BY date DESC LIMIT 1", (ticker, day)).fetchone()
+            if prev:
+                change = (float(row["price"]) / prev[0] - 1) * 100
         return {"symbol": ticker, "price": float(row["price"]),
-                "changePercent": float(row["change_pct"]) if row.get("change_pct") is not None else None,
+                "changePercent": float(change) if change is not None else None,
                 "currency": row.get("currency"), "name": name}
     closes = _stored((ticker,), "1mo", ("close",))["close"]
     series = closes[ticker].dropna() if ticker in closes else pd.Series(dtype=float)

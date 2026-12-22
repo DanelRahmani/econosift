@@ -41,7 +41,7 @@ export function ScenarioTab({ holdings }: Props) {
   const runCustom = async () => {
     setLoadingCustom(true);
     try {
-      const res = await api.scenarioCustom(holdings, shocks);
+      const res = await api.scenarioCustom(holdings, { ...shocks, equities: shocks.equities / 100 }); // API takes a fraction
       setCustomResult(res);
     } catch (e) {
       console.error(e);

@@ -194,13 +194,16 @@ def _correlation_sync(tickers_key: str, period: str, window: int) -> dict:
         return {"snapshots": [], "tickers": syms}
 
     from ..services.metrics import log_returns
+    # A symbol not stored yet has no column: leave it out instead of failing the whole matrix.
+    missing = [s for s in syms if s not in frame.columns]
+    syms = [s for s in syms if s in frame.columns]
     rets = frame[syms].apply(log_returns).dropna()
     snapshots = ar.rolling_correlation_matrix(rets, window)
     prov = {"*": pv.derived(
         f"Pearson correlation of daily log returns over trailing {window}-session windows, one snapshot every 21 sessions",
         [pv.ref("yahoo", None, "Daily adjusted close of the requested tickers", frequency="daily",
                 observed=pv.last_date(frame))], title="Rolling correlation matrix")}
-    return pv.attach({"snapshots": snapshots, "tickers": syms, "window": window}, prov)
+    return pv.attach({"snapshots": snapshots, "tickers": syms, "missing": missing, "window": window}, prov)
 
 
 @router.get("/correlation")
@@ -371,9 +374,9 @@ async def stress_test(
         scenario_list = [s.strip().lower() for s in scenarios.split(",") if s.strip()]
         bench_sym = (benchmark or yfs.benchmark_for(sym)).upper()
 
-        # Fetch longest available history (10y)
+        # Full history: the default scenarios go back to the 2000 dot-com crash.
         all_syms = tuple(dict.fromkeys([sym, bench_sym]))
-        frame = yfs.get_close_frame(all_syms, "10y")
+        frame = yfs.get_close_frame(all_syms, "max")
         if frame is None or frame.empty or sym not in frame.columns:
             return {"error": "No price data"}
 
@@ -387,8 +390,8 @@ async def stress_test(
 
         px = _px_ref(frame, sym)
         prov: dict = {"*": pv.derived(
-            "Historical stress replay: the ticker's own price path inside fixed calendar windows (last 10 years "
-            "of history only)", [px], title="Stress test")}
+            "Historical stress replay: the ticker's own price path inside fixed calendar windows "
+            "(full available history)", [px], title="Stress test")}
         for res in results:
             if "error" in res or "start" not in res:
                 continue

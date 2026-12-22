@@ -83,8 +83,8 @@ def _buyback_ratio(info: dict, fin: dict, cf: dict) -> float:
     return -flow / ni
 
 
-def _fetch_aaa_yield() -> float:
-    """Fetch Moody's AAA corporate bond yield from FRED (percent). Fallback 5.0."""
+def _fetch_aaa_yield() -> float | None:
+    """Moody's AAA corporate bond yield from FRED (percent); None when FRED has no answer."""
     try:
         from ..config import FRED_API_KEY
         if FRED_API_KEY:
@@ -112,14 +112,14 @@ def _fetch_aaa_yield() -> float:
     except Exception:
         pass
 
-    return 5.0  # fallback: 5%
+    return None
 
 
 # Cache AAA yield in module-level variable per process (decorated via cached below)
 from ..cache import cached as _cached
 
 @_cached("aaa_yield")
-def _get_aaa_yield() -> float:
+def _get_aaa_yield() -> float | None:
     return _fetch_aaa_yield()
 
 
@@ -341,6 +341,8 @@ def _model_graham_formula(ctx: _Ctx) -> dict:
 
     # Moody's AAA yield in percent
     aaa_yield = _get_aaa_yield()
+    if aaa_yield is None:
+        return _locked_model(NAME, "Moody's AAA bond yield is unavailable from FRED right now")
 
     # V = EPS × (8.5 + 2g) × 4.4 / Y
     value = eps * (8.5 + 2.0 * growth_whole) * 4.4 / aaa_yield

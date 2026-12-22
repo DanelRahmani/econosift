@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from yfinance.exceptions import YFRateLimitError
 
@@ -25,6 +26,8 @@ MAX_ATTEMPTS = 3        # a task that failed this often stays in the queue as fa
 IDLE_WAIT = 5.0         # seconds to sleep when the queue is empty
 HEALTH_EVERY = 60.0     # seconds between request-log updates while idle (pages call Yahoo too)
 UNIVERSE_MAX_AGE = timedelta(days=7)
+STALE_CHECK_EVERY = 3600.0  # seconds between looks for symbols that missed a session's bar
+ET = ZoneInfo("America/New_York")
 INDEXES = ("sp500", "ndx", "dow")
 
 # Priorities: lower runs first.
@@ -396,6 +399,40 @@ def queue_history_rotation(today: datetime | None = None) -> None:
         enqueue("history", sym, PRIORITY_HISTORY)
 
 
+def queue_stale_history(now: datetime | None = None) -> int:
+    """Re-fetch symbols that missed the last completed session's bar.
+
+    The close snapshot only runs if the app is up around 16:20-17:30 ET, so a PC
+    that was off or asleep then would keep a gap. A session counts as complete at
+    18:00 ET, after the regular close passes. A symbol already re-fetched since is
+    skipped: Yahoo has no newer bar for it (a holiday, a delisting).
+    """
+    due = (now or datetime.now(timezone.utc)).astimezone(ET)
+    due = (due if due.hour >= 18 else due - timedelta(days=1)).replace(hour=18, minute=0, second=0, microsecond=0)
+    while due.weekday() > 4:
+        due -= timedelta(days=1)
+    done_at = due.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with store.connect() as conn:
+        syms = [r[0] for r in conn.execute(
+            "SELECT s.symbol FROM security s WHERE s.history_at < ? AND s.symbol NOT IN ("
+            "SELECT symbol FROM index_membership GROUP BY symbol HAVING SUM(end IS NULL) = 0) "
+            "AND COALESCE((SELECT MAX(date) FROM price_daily p WHERE p.symbol = s.symbol), '') < ? "
+            "ORDER BY s.symbol", (done_at, due.date().isoformat()))]
+    for sym in syms:
+        enqueue("history", sym, PRIORITY_HISTORY, retry_failed=False)
+    if syms:
+        logger.info("fetcher: %d symbols missed the %s bar; re-fetching", len(syms), due.date())
+    return len(syms)
+
+
+def revive_offline_failures() -> int:
+    """Give tasks that failed only because the network was down their attempts back."""
+    with store.connect() as conn:
+        return conn.execute(
+            "UPDATE fetch_queue SET attempts = 0 WHERE attempts >= ? AND (last_error LIKE '%ConnectionError:%' "
+            "OR last_error LIKE 'DNSError:%' OR last_error LIKE '%Timeout:%')", (MAX_ATTEMPTS,)).rowcount
+
+
 def queue_universe() -> None:
     enqueue("universe", "all", PRIORITY_UNIVERSE)
 
@@ -547,9 +584,7 @@ def run_one() -> bool:
     return True
 
 
-def _loop(start_delay: float) -> None:
-    if _stop.wait(start_delay):
-        return
+def _queue_startup_work() -> None:
     universe_at = _last_success("constituents")
     if universe_at is None or datetime.now(timezone.utc) - universe_at > UNIVERSE_MAX_AGE:
         queue_universe()
@@ -561,9 +596,23 @@ def _loop(start_delay: float) -> None:
     ciks_at = _last_success("sec_ciks")
     if ciks_at is None or datetime.now(timezone.utc) - ciks_at > UNIVERSE_MAX_AGE:
         queue_ciks()
+
+
+def _loop(start_delay: float) -> None:
+    if _stop.wait(start_delay):
+        return
     logged = time.monotonic()
+    started = False
+    stale_checked: float | None = None
     while not _stop.is_set():
         try:
+            if not started:  # inside the guard: a locked DB at boot must not end the thread
+                _queue_startup_work()
+                started = True
+            if stale_checked is None or time.monotonic() - stale_checked > STALE_CHECK_EVERY:
+                revive_offline_failures()
+                queue_stale_history()
+                stale_checked = time.monotonic()
             busy = run_one()
             if not busy and time.monotonic() - logged > HEALTH_EVERY:
                 record_source_health()

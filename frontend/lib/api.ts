@@ -109,35 +109,10 @@ async function getJson(path: string, refreshing: boolean, signal?: AbortSignal):
   return data;
 }
 
-async function post<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${API_BASE}/api${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    throw new Error(`API ${path} failed: ${res.status}`);
-  }
-  return res.json() as Promise<T>;
-}
+const post = <T>(path: string, body: unknown) => send<T>("POST", path, body);
+const put = <T>(path: string, body: unknown) => send<T>("PUT", path, body);
 
-async function put<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${API_BASE}/api${path}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    const detail = await res.json().catch(() => ({}));
-    const msg = (detail as Record<string, unknown>)?.detail || `${path} failed: ${res.status}`;
-    throw new Error(String(msg));
-  }
-  return res.json() as Promise<T>;
-}
-
-// Writes whose error text matters to the user (a strategy's traceback, a refused upload).
+// Writes show the server's own reason (a strategy's traceback, a refused upload).
 async function send<T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> {
   const res = await fetch(`${API_BASE}/api${path}`, {
     method,

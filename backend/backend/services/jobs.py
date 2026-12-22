@@ -277,7 +277,8 @@ def start_scheduler():
         from apscheduler.triggers.cron import CronTrigger
 
         tz = os.getenv("SCHEDULER_TIMEZONE", "UTC")
-        scheduler = BackgroundScheduler(timezone=tz)
+        # A PC that slept through a run time still runs the job if it wakes within the hour.
+        scheduler = BackgroundScheduler(timezone=tz, job_defaults={"coalesce": True, "misfire_grace_time": 3600})
 
         from functools import partial
         from .. import fetcher

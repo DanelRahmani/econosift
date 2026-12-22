@@ -621,7 +621,7 @@ def _download_all_bulk_datasets(status: dict) -> None:
                     status["bis"] = {
                         **status.get("bis", {}),
                         "last_attempt": now,
-                        "error": (status.get("bis", {}).get("error", "") + "; " + bis_result["error"]).strip("; "),
+                        "error": ((status.get("bis", {}).get("error") or "") + "; " + bis_result["error"]).strip("; "),
                         "rows": total_bis_rows,
                     }
                 else:

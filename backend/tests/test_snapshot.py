@@ -1,5 +1,5 @@
 """Phase 66: the 15-minute yf.screen snapshot and the daily bar it writes."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -61,6 +61,7 @@ def test_close_snapshot_writes_quotes_intraday_bar_and_fills_missing_members():
                    high=31.0, low=28.0, volume=500.0, ts=TS, market_state=None, source="yahoo_chart",
                    currency=None, name=None)]
     with patch("yfinance.screen", side_effect=fake), \
+         patch.object(snapshot, "INTRADAY_KEEP", timedelta(days=36500)), \
          patch.object(snapshot, "download_quotes", return_value=filled) as dl:
         assert snapshot.run("close") == 3
     dl.assert_called_once_with(["CCC"])

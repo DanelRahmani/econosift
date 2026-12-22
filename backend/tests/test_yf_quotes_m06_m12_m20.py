@@ -30,7 +30,7 @@ def _store():
 
 
 def _bars(store, closes):
-    days = pd.bdate_range("2026-09-28", periods=len(closes))
+    days = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=len(closes))
     store.upsert("price_daily", [dict(symbol="ACME", date=d.date().isoformat(), open=c, high=c, low=c, close=c,
                                       adj_close=c, volume=1.0) for d, c in zip(days, closes)], ("symbol", "date"))
     store.upsert("security", [dict(symbol="ACME", name="Acme", history_at="2026-10-01T00:00:00Z")], ("symbol",))

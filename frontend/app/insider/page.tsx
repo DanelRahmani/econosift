@@ -128,7 +128,7 @@ function InsiderPageInner() {
                     {data.clusterBuys.map((c) => (
                       <tr key={c.ticker} className="border-b border-border/40" data-prov-ctx={c.ticker}>
                         <td className="py-2 pr-4">
-                          <Link href={`/markets?ticker=${c.ticker}`} className="font-mono font-semibold hover:text-accent">{c.ticker}</Link>
+                          <Link href={`/markets?t=${c.ticker}`} className="font-mono font-semibold hover:text-accent">{c.ticker}</Link>
                         </td>
                         <td className="py-2 px-2 text-right text-success font-semibold">{c.insiderCount}</td>
                         <td className="py-2 px-2 text-right">{c.transactionCount}</td>
@@ -163,7 +163,7 @@ function InsiderPageInner() {
                       <tr key={i} className="border-b border-border/40" data-prov-ctx={`${tx.insiderName} · ${tx.ticker}`}>
                         <td className="py-2 pr-2 max-w-[180px] truncate" title={tx.insiderName}>{tx.insiderName}</td>
                         <td className="py-2 px-2">
-                          <Link href={`/markets?ticker=${tx.ticker}`} className="font-mono hover:text-accent">{tx.ticker}</Link>
+                          <Link href={`/markets?t=${tx.ticker}`} className="font-mono hover:text-accent">{tx.ticker}</Link>
                         </td>
                         <td className="py-2 px-2 text-center">
                           <span className={`px-1.5 py-0.5 rounded text-xs font-semibold ${tx.transactionType === "Buy" ? "bg-success/20 text-success" : "bg-danger/20 text-danger"}`}>

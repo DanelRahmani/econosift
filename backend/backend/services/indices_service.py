@@ -5,11 +5,10 @@ A single batched close download yields price, 1-day %, a 5-day sparkline,
 """
 from __future__ import annotations
 
-import pandas as pd
-
 from .. import provenance as pv
 from ..cache import cached
 from . import yfinance_service as yfs
+from .sector_service import ytd_base
 
 # (yahoo symbol, display name, region)
 INDICES: list[tuple[str, str, str]] = [
@@ -60,8 +59,6 @@ def global_indices() -> dict:
     if frame is not None and not frame.empty:
         frame = frame.sort_index()
         as_of = frame.index[-1].strftime("%Y-%m-%d")
-        year = frame.index[-1].year
-        ytd_start = frame[frame.index >= f"{year}-01-01"]
 
     for sym, name, region in INDICES:
         row = {"symbol": sym, "name": name, "region": region,
@@ -77,8 +74,7 @@ def global_indices() -> dict:
                 row["change1d"] = _pct(cur, float(s.iloc[-2]) if len(s) > 1 else None)
                 row["spark"] = [round(float(x), 2) for x in s.tail(5)]
                 row["change1m"] = _pct(cur, float(s.iloc[-22]) if len(s) > 21 else None)
-                ys = ytd_start[sym].dropna() if sym in ytd_start.columns else pd.Series(dtype=float)
-                row["changeYtd"] = _pct(cur, float(ys.iloc[0]) if len(ys) else None)
+                row["changeYtd"] = _pct(cur, ytd_base(s))
         rows.append(row)
 
     regions = ["Americas", "EMEA", "Asia-Pacific"]

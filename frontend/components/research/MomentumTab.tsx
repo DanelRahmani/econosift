@@ -47,7 +47,7 @@ function RankTable({ title, rows, accent, prov }: { title: string; rows: Momentu
           {rows.map((r) => (
             <tr key={r.ticker} data-prov-ctx={r.ticker} className="border-b border-border/40">
               <td className="py-1.5">
-                <Link href={`/markets?ticker=${r.ticker}`} className="font-mono font-semibold hover:text-accent">
+                <Link href={`/markets?t=${r.ticker}`} className="font-mono font-semibold hover:text-accent">
                   {r.ticker}
                 </Link>
               </td>

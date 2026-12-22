@@ -6,6 +6,7 @@ import { apiQuery } from "@/lib/queries";
 import type { CalendarEvent } from "@/lib/types";
 import { Card, Skeleton, PageSkeleton } from "@/components/ui";
 import { useUrlState } from "@/lib/useUrlState";
+import { localDateStr } from "@/lib/localDate";
 import { useSourceScope } from "@/components/provenance/SourceScope";
 import { provOf } from "@/lib/provenance";
 import { CalendarGrid } from "@/components/calendar/CalendarGrid";
@@ -79,10 +80,6 @@ function addWeeks(monday: Date, n: number): Date {
   return d;
 }
 
-function toDateStr(d: Date): string {
-  return d.toISOString().slice(0, 10);
-}
-
 function getSunday(monday: Date): Date {
   const d = new Date(monday);
   d.setDate(d.getDate() + 6);
@@ -133,7 +130,7 @@ function CalendarPageInner() {
   const [monday, setMonday] = useState<Date>(() => getWeekMonday(new Date()));
 
   // ── Data state ────────────────────────────
-  const calQ = useQuery(apiQuery("calendar", index, toDateStr(monday), toDateStr(getSunday(monday))));
+  const calQ = useQuery(apiQuery("calendar", index, localDateStr(monday), localDateStr(getSunday(monday))));
   const data = calQ.data ?? null;
   const loading = calQ.isLoading;
   const error = calQ.isError;
@@ -204,7 +201,7 @@ function CalendarPageInner() {
 
   // ── Week navigation ────────────────────────
   const isCurrentWeek =
-    toDateStr(monday) === toDateStr(getWeekMonday(new Date()));
+    localDateStr(monday) === localDateStr(getWeekMonday(new Date()));
 
   // ── Render ─────────────────────────────────
   return (

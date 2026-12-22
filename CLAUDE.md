@@ -72,7 +72,7 @@ Key architecture notes:
 - 🟡/🔴 endpoints in `risk.py` and `options.py` are intentionally uncached (compute-on-demand)
 - Policy rates: `sources/source_bis.py` `get_policy_rates_bulk()` (BIS WS_CBPOL, one bulk CSV, hourly in-process memo) feeds the Policy Tracker, Central Banks tab and FX carry; FRED/OECD proxies are only a labelled fallback (`rateSource` / `rateType` on every row).
 - Shared UI primitives in `frontend/components/ui.tsx`: `Card`, `KpiTile` / `KpiStrip` / `ControlBar` (use these for new KPI strips; Mergers, Insider, Corporate already do), `ScrollableTabBar`, `TabButton`, `ToggleChip`, `EmptyState`, `SemiGauge`. Colours are theme tokens only (`theme-tokens.spec.ts` enforces it).
-- Middleware: `middleware.py` (DeduplicationMiddleware stub)
+- Middleware: `middleware.py` (SameOriginWritesMiddleware: refuses non-GET requests from other sites)
 - Database: `database.py` (SQLAlchemy engine, SessionLocal), `db_models.py` (DailyPrice, DailyQuote, DailyMacro, DailyFX, CacheEntry, JobExecution)
 
 ---

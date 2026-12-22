@@ -619,6 +619,14 @@ async def inflation(country: str = Query("US", description="ISO2 country code (F
     ]))
 
 
+def _recession_ref(recessions: list[dict]) -> dict:
+    return pv.fred(
+        "USREC", _FRED_META["USREC"][0], units="0/1 indicator", frequency="monthly",
+        transform="runs of months flagged 1 become {start, end} periods",
+        note=("The end of a recession still in progress is its last month flagged 1 in USREC."
+              if recessions[-1].get("ongoing") else None))
+
+
 @router.get("/employment")
 async def employment(country: str = Query("US", description="ISO2 country code (FRED data is US-only)")):
     """GDP growth, unemployment, NFP, jobless claims, JOLTS, Sahm Rule, industrial production."""
@@ -654,7 +662,7 @@ async def employment(country: str = Query("US", description="ISO2 country code (
                 _put(prov, _macro_series_refs(indicator, ser[0], actuals_only=True),
                      f"kpis.{field}", f"history.{field}")
         return pv.attach(result, prov) if len(prov) > 1 else result
-    from ..services.macro_expansion_service import fetch_fred_series
+    from ..services.macro_expansion_service import fetch_fred_series, fetch_recession_dates
 
     series_ids = (
         "A191RL1Q225SBEA",  # Real GDP, q/q % change at a seasonally adjusted annual rate
@@ -671,7 +679,10 @@ async def employment(country: str = Query("US", description="ISO2 country code (
         "INDPRO",            # Industrial production index
         "TCU",               # Capacity utilization
     )
-    data = await fetch_fred_series(series_ids, start="2000-01-01")
+    data, recessions = await asyncio.gather(
+        fetch_fred_series(series_ids, start="2000-01-01"),
+        fetch_recession_dates(),
+    )
 
     nfp = data.get("PAYEMS", [])
     # NFP is level; compute MoM change
@@ -712,6 +723,7 @@ async def employment(country: str = Query("US", description="ISO2 country code (
             "avgHourlyEarnings": data.get("AHETPI", []),
             "laborParticipation": data.get("CIVPART", []),
         },
+        "recessionPeriods": recessions,
     }
     if not any(data.values()):
         return result
@@ -731,6 +743,8 @@ async def employment(country: str = Query("US", description="ISO2 country code (
     _put(prov, _fred_ref("PAYEMS", nfp_mom, units="thousands of persons",
                          transform="month-over-month change in the payroll level"),
          "kpis.nfpLatest", "history.nfp")
+    if recessions:
+        prov["recessionPeriods"] = _recession_ref(recessions)
     return pv.attach(result, prov)
 
 
@@ -787,11 +801,7 @@ async def housing(country: str = Query("US", description="ISO2 country code (FRE
         ("MSPUS", False, "history.medianSalesPrice"),
     ])
     if recessions:
-        prov["recessionPeriods"] = pv.fred(
-            "USREC", _FRED_META["USREC"][0], units="0/1 indicator", frequency="monthly",
-            transform="runs of months flagged 1 become {start, end} periods",
-            note=("The end of a recession still in progress is its last month flagged 1 in USREC."
-                  if recessions[-1].get("ongoing") else None))
+        prov["recessionPeriods"] = _recession_ref(recessions)
     return pv.attach(result, prov)
 
 

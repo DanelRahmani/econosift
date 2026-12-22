@@ -41,7 +41,7 @@ def test_admin_performance_jobs_is_list(client):
 
 
 def test_middleware_does_not_break_health(client):
-    """DeduplicationMiddleware must not break the /api/health endpoint."""
+    """The custom middleware must not break the /api/health endpoint."""
     resp = client.get("/api/health")
     assert resp.status_code == 200
     assert resp.json().get("status") == "ok"

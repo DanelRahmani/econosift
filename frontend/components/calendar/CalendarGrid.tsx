@@ -1,5 +1,6 @@
 "use client";
 
+import { localDateStr } from "@/lib/localDate";
 import type { CalendarEvent } from "@/lib/types";
 import { EventCard } from "./EventCard";
 
@@ -37,16 +38,6 @@ function CategoryLegend() {
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-/** Returns YYYY-MM-DD for a given Date */
-function toDateStr(d: Date): string {
-  return d.toISOString().slice(0, 10);
-}
-
-/** Today's date string */
-function todayStr(): string {
-  return toDateStr(new Date());
-}
-
 /** Generate the 7-day range [monday .. sunday] as Date objects */
 function weekDates(monday: Date): Date[] {
   return Array.from({ length: 7 }, (_, i) => {
@@ -72,7 +63,7 @@ interface CalendarGridProps {
 
 export function CalendarGrid({ events, monday }: CalendarGridProps) {
   const days = weekDates(monday);
-  const today = todayStr();
+  const today = localDateStr();
 
   // Group events by date
   const byDate: Record<string, CalendarEvent[]> = {};
@@ -104,7 +95,7 @@ export function CalendarGrid({ events, monday }: CalendarGridProps) {
         <div className="min-w-[700px] grid grid-cols-7 gap-1.5 px-1">
           {/* Day headers */}
           {days.map((d, i) => {
-            const ds = toDateStr(d);
+            const ds = localDateStr(d);
             const isToday = ds === today;
             return (
               <div
@@ -123,7 +114,7 @@ export function CalendarGrid({ events, monday }: CalendarGridProps) {
 
           {/* Day columns with events */}
           {days.map((d) => {
-            const ds = toDateStr(d);
+            const ds = localDateStr(d);
             const isToday = ds === today;
             const dayEvents = byDate[ds] ?? [];
 

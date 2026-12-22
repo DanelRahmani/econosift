@@ -17,7 +17,7 @@ STALE_HEADER = "X-Data-Stale"
 # it reads instead of serving it (see cache.set_refresh).
 REFRESH_HEADER = "X-Cache-Refresh"
 
-from .middleware import DeduplicationMiddleware
+from .middleware import SameOriginWritesMiddleware
 from .routers import (
     market, valuation, ratios, search, macro,
     portfolio, screener, admin, dashboard, treemap, calendar, risk, options,
@@ -127,7 +127,7 @@ app.add_middleware(
     # browser hides the header from fetch().
     expose_headers=[STALE_HEADER],
 )
-app.add_middleware(DeduplicationMiddleware)
+app.add_middleware(SameOriginWritesMiddleware, allowed_origins=_DEFAULT_ORIGINS + _extra_origins)
 app.state.allowed_origins = frozenset(_DEFAULT_ORIGINS + _extra_origins)  # strategies.same_origin_only
 
 
