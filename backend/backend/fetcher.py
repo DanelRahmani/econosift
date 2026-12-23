@@ -20,13 +20,11 @@ from zoneinfo import ZoneInfo
 from yfinance.exceptions import YFRateLimitError
 
 from . import rate_limit, store
-from .middleware import page_activity
 
 logger = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3        # a task that failed this often stays in the queue as failed
 START_DELAY = 3.0       # seconds after boot, so the first page load goes first
-PAGE_WAIT = 3.0         # seconds a download batch lets a page finish first
 PARALLEL = 6            # per-symbol downloads at once (the Yahoo buckets still cap the rate)
 PER_SYMBOL = ("history", "earnings", "yahoo_info")
 WANTED_MAX = 30         # a page asking for more symbols than this is loading an index, not a ticker
@@ -712,7 +710,6 @@ def _loop(start_delay: float) -> None:
             except Exception:
                 logger.exception("fetcher upkeep failed; retrying in %.0f s", UPKEEP_RETRY)
                 next_upkeep = time.monotonic() + UPKEEP_RETRY
-        page_activity.idle.wait(PAGE_WAIT)
         try:
             busy = run_one()
             if not busy and time.monotonic() - logged > HEALTH_EVERY:

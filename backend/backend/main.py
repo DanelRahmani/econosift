@@ -17,7 +17,7 @@ STALE_HEADER = "X-Data-Stale"
 # it reads instead of serving it (see cache.set_refresh).
 REFRESH_HEADER = "X-Cache-Refresh"
 
-from .middleware import PageActivityMiddleware, SameOriginWritesMiddleware
+from .middleware import SameOriginWritesMiddleware
 from .routers import (
     admin,
     ai,
@@ -161,7 +161,6 @@ app.add_middleware(
     # browser hides the header from fetch().
     expose_headers=[STALE_HEADER],
 )
-app.add_middleware(PageActivityMiddleware)
 app.add_middleware(SameOriginWritesMiddleware, allowed_origins=_DEFAULT_ORIGINS + _extra_origins)
 app.state.allowed_origins = frozenset(_DEFAULT_ORIGINS + _extra_origins)  # strategies.same_origin_only
 

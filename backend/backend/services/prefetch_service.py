@@ -10,17 +10,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import datetime, timezone
 
 import httpx
-
-from ..middleware import WARM_UP
 
 logger = logging.getLogger(__name__)
 
 STAGGER_S = 1.5
 STAGGER_HEAVY = 5.0   # Extra spacing for treemap / screener / ticker batch calls
-BASE_URL = "http://127.0.0.1:8000/api"
+BASE_URL = f"http://127.0.0.1:{os.getenv('ECONOSIFT_PORT') or 8000}/api"
 
 # Tiers that need extra rate-limit spacing (index in the task list)
 _HEAVY_TIERS: set[int] | None = None  # computed lazily when tasks are built
@@ -235,7 +234,7 @@ async def warm_slow_pages(app) -> None:
     They are read through the app itself: a cached page costs nothing, an old one is refreshed.
     """
     await asyncio.sleep(WARM_DELAY)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=WARM_UP), base_url="http://127.0.0.1") as client:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         for path in SLOW_PAGES:
             try:
                 await client.get("/api" + path, timeout=120.0)

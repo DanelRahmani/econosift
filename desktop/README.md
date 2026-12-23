@@ -41,6 +41,8 @@ econosift (Tauri/Rust; `.exe` on Windows)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File desktop\build-windows.ps1
+# or a separate test copy (desktop\test-copy, own data folder, port 8010):
+powershell -ExecutionPolicy Bypass -File desktop\build-windows.ps1 -TestCopy
 ```
 
 On Windows, produces `desktop/src-tauri/target/release/bundle/nsis/EconoSift_<ver>_x64-setup.exe`.

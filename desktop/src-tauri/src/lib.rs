@@ -60,8 +60,17 @@ fn kill_backend_with_app(pid: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Set when compiled by `build-windows.ps1 -TestCopy`: that copy keeps its data next to
+/// its own exe and uses its own port, so it can never read or change the installed app's data.
+const TEST_COPY: bool = option_env!("ECONOSIFT_TEST_COPY").is_some();
+const PORT: &str = if TEST_COPY { "8010" } else { "8000" };
+
 /// Resolve the OS-standard app data directory.
 fn app_data_dir() -> std::path::PathBuf {
+    if TEST_COPY {
+        let exe = std::env::current_exe().expect("Failed to locate the test copy's exe");
+        return exe.with_file_name("data");
+    }
     let base = dirs::data_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
     let current = base.join("EconoSift");
     let legacy = base.join("AxiomFinance");
@@ -84,7 +93,7 @@ async fn wait_for_backend(timeout_secs: u64) -> Result<(), String> {
     let start = std::time::Instant::now();
     while start.elapsed().as_secs() < timeout_secs {
         match client
-            .get("http://127.0.0.1:8000/api/health")
+            .get(format!("http://127.0.0.1:{PORT}/api/health"))
             .send()
             .await
         {
@@ -136,6 +145,7 @@ pub fn run() {
                 .shell()
                 .command(backend_exe)
                 .env("ECONOSIFT_DATA_DIR", &data_dir_str)
+                .env("ECONOSIFT_PORT", PORT)
                 .spawn()
                 .expect("Failed to spawn backend process");
 
