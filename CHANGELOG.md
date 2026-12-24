@@ -1,5 +1,77 @@
 # Changelog — EconoSift
 
+## 2026-12-24 — Faster pages and stored data
+
+Phases 65–71. The app now keeps its data on your computer and updates it in the background, instead of
+downloading it again each time you open a page.
+
+### Faster
+
+- Downloads start 3 seconds after launch instead of 2 minutes, and quotes are fetched at any hour, not only
+  while US markets are open.
+- Stability, Yield, Central Banks and Sovereign Risk used to take over 25 seconds or time out. The first visit
+  can still be slow; after that they open in about 1–2 seconds.
+- Going back to a page you just viewed no longer downloads it again.
+- Price histories download six at a time, and opening the Screener or Calendar no longer holds them up.
+- The Calendar reads stored earnings and dividend dates instead of asking Yahoo about every company.
+- The desktop app no longer loses about 2 seconds per connection on Windows.
+
+### Added
+
+- **Strategy Lab** (Research): run your own strategy with trading costs, against the companies that were in the
+  index at the time. Uploads are off by default and are not available in the desktop app.
+- US company fundamentals come from SEC filings, dated by when they were filed. Set `EDGAR_IDENTITY` to turn
+  this on; without it, Yahoo figures are used.
+- Panels show how old their data is, or that it is still loading, and fill in by themselves.
+- If one panel fails, the rest of the page still works.
+
+### Changed
+
+- **"Save to Server" now also deletes** transactions you removed locally.
+- Backtests include companies that have since left the index. This lowers some results: the momentum example
+  went from 14.75% to 13.50% a year.
+- World Bank and IMF data come from new addresses; the old ones hung or no longer exist.
+
+### Fixed
+
+- Calendar events appeared under the wrong day for anyone east of UTC.
+- The custom equity shock in Portfolio was 100 times too large.
+- Portfolio profit and loss ignored current prices, and saving transactions twice duplicated them.
+- Links from Insider, Momentum and Sectors opened the wrong company.
+- Year-to-date and momentum figures used the wrong starting day; ETFs, indices and currencies had no % change.
+- The 2008 and dot-com stress tests had no data.
+- A failed bond-yield download was replaced with a made-up 5%. The Graham valuation now says it is unavailable.
+- Currency Crisis showed rising reserves with a minus sign.
+- Days missed while the computer was off are now filled in.
+
+### Security
+
+- Other websites open in your browser can no longer change the app's data or settings.
+- Python dependencies are pinned to tested versions.
+
+### Removed
+
+- Five unused API endpoints: FX history, annual Fama-French, portfolio drawdown, portfolio benchmarks and the
+  single wiki term.
+- The old 173 MB installer in the repository, about 4,000 lines of dead code, and most backend tests
+  (about 1,450 down to 91).
+
+### Upgrading
+
+- The app builds a new database, `econosift.db`, and downloads market data again on first launch. Expect the
+  first few minutes to be incomplete.
+- Transactions saved with "Save to Server" are copied over. Saved AI summaries are not. The old
+  `axiomfinance.db` is left in place.
+
+### Known issues
+
+- Start-up time is unchanged: the backend takes about 5–8 seconds, longer on the first launch.
+- Two versions of the F-Score and Altman Z-Score can still disagree for the same company.
+
+---
+
+# Build history by phase
+
 ## Phase 51+ — Responsiveness and first-run setup (2026-10)
 
 - **Phase 51 — cold-start latency (P1-14).** Measured on a cold backend with the startup jobs running and 6 concurrent requests, like a browser: the 45-endpoint burst took 940 s (one endpoint never answered in 10 min); now 247 s, worst endpoint 128 s (under nginx's 180 s), zero event-loop stalls. Causes fixed: the cache's single-flight lock was per function, so every cold FRED / World Bank / yfinance fetch app-wide queued behind one another (now per key); SQLite cache reads/writes ran on the event loop and froze the server for up to 229 s while warm-up jobs held the write lock; BIS bulk downloads/parses and the recession probit, curve-noise and oil-shock fits ran on the loop; `/valuation/full` fetched in series. FRED's limiter only spaced requests (peaked at 159/min against FRED's 120/min cap, 28 failures cached as silent gaps): it now holds a 110/minute window and retries a rate-limited series once. Remaining floor: ~200 FRED calls at 120/min on a truly cold start.
