@@ -265,12 +265,18 @@ def run_history(symbol: str) -> int:
                for name, kind in (("Dividends", "dividend"), ("Stock Splits", "split"))
                for day, v in zip(days, column(name)) if v]
     with store.connect() as conn:
-        conn.executemany(
-            "INSERT INTO price_daily (symbol, date, open, high, low, close, adj_close, volume) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (symbol, date) DO UPDATE SET open=excluded.open, "
-            "high=excluded.high, low=excluded.low, close=excluded.close, adj_close=excluded.adj_close, "
-            "volume=excluded.volume WHERE excluded.adj_close IS NOT price_daily.adj_close "
-            "OR excluded.close IS NOT price_daily.close OR excluded.volume IS NOT price_daily.volume", bars)
+        # 2,000 rows per statement: executemany hands over Python's lock on every row, so
+        # 10,000 rows each waited behind whatever a page was computing.
+        for i in range(0, len(bars), 2000):
+            chunk = bars[i:i + 2000]
+            conn.execute(
+                "INSERT INTO price_daily (symbol, date, open, high, low, close, adj_close, volume) VALUES "
+                + ", ".join(["(?, ?, ?, ?, ?, ?, ?, ?)"] * len(chunk))
+                + " ON CONFLICT (symbol, date) DO UPDATE SET open=excluded.open, "
+                "high=excluded.high, low=excluded.low, close=excluded.close, adj_close=excluded.adj_close, "
+                "volume=excluded.volume WHERE excluded.adj_close IS NOT price_daily.adj_close "
+                "OR excluded.close IS NOT price_daily.close OR excluded.volume IS NOT price_daily.volume",
+                [v for bar in chunk for v in bar])
     store.upsert("corporate_action", actions, ("symbol", "date", "type"))
     with store.connect() as conn:
         conn.execute(
