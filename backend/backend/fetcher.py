@@ -27,6 +27,8 @@ MAX_ATTEMPTS = 3        # a task that failed this often stays in the queue as fa
 START_DELAY = 3.0       # seconds after boot, so the first page load goes first
 PARALLEL = 6            # per-symbol downloads at once (the Yahoo buckets still cap the rate)
 PER_SYMBOL = ("history", "earnings", "yahoo_info")
+DOCUMENTS = ("yahoo_info", "earnings")  # the per-symbol downloads on Yahoo's slower limit
+DOCUMENTS_IDLE = 2.0    # seconds between looks at an empty documents queue
 WANTED_MAX = 30         # a page asking for more symbols than this is loading an index, not a ticker
 IDLE_WAIT = 5.0         # seconds to sleep when the queue is empty
 HEALTH_EVERY = 60.0     # seconds between request-log updates while idle (pages call Yahoo too)
@@ -151,11 +153,15 @@ def request_earnings(symbols) -> list[str]:
     return _request_docs("earnings", symbols, "earnings", max_age=timedelta(days=3))
 
 
-def _next_tasks() -> list[tuple[int, str, str]]:
-    """The next task, or up to PARALLEL of them when it is a per-symbol download."""
+def _next_tasks(documents: bool | None = None) -> list[tuple[int, str, str]]:
+    """The next task, or up to PARALLEL of them when it is a per-symbol download.
+
+    ``documents`` picks only company documents (True) or only the rest (False).
+    """
+    lane = "" if documents is None else f"AND (kind IN {DOCUMENTS}) = {int(documents)} "
     with store.connect() as conn:
         rows = conn.execute(
-            "SELECT id, kind, key FROM fetch_queue WHERE attempts < ? "
+            f"SELECT id, kind, key FROM fetch_queue WHERE attempts < ? {lane}"
             "ORDER BY priority, kind <> 'history', id LIMIT ?", (MAX_ATTEMPTS, PARALLEL)).fetchall()
     if rows and rows[0][1] in PER_SYMBOL:
         return [r for r in rows if r[1] == rows[0][1]]
@@ -634,10 +640,10 @@ _thread: threading.Thread | None = None
 _current: str | None = None
 
 
-def run_one() -> bool:
+def run_one(documents: bool | None = None) -> bool:
     """Run the next queued task; per-symbol downloads run several at a time. False when the queue is empty."""
     global _current
-    tasks = _next_tasks()
+    tasks = _next_tasks(documents)
     if not tasks:
         return False
     _current = f"{tasks[0][1]}:{tasks[0][2]}"
@@ -696,6 +702,19 @@ def _queue_startup_work() -> None:
         queue_ciks()
 
 
+def _documents_loop() -> None:
+    """Company documents get their own thread: Yahoo allows 2 requests/s for them and 8/s
+    for prices, so in one line a page of company details held up every price."""
+    while not _stop.is_set():
+        try:
+            busy = run_one(documents=True)
+        except Exception as exc:  # the DB itself failed; don't spin
+            logger.error("fetcher documents loop error: %s", exc)
+            busy = False
+        if not busy:
+            _stop.wait(DOCUMENTS_IDLE)
+
+
 def _loop(start_delay: float) -> None:
     if _stop.wait(start_delay):
         return
@@ -709,6 +728,7 @@ def _loop(start_delay: float) -> None:
                 if not started:
                     _queue_startup_work()
                     started = True
+                    threading.Thread(target=_documents_loop, name="fetcher-documents", daemon=True).start()
                 revive_offline_failures()
                 queue_missed_quotes()
                 queue_stale_history()
@@ -717,7 +737,7 @@ def _loop(start_delay: float) -> None:
                 logger.exception("fetcher upkeep failed; retrying in %.0f s", UPKEEP_RETRY)
                 next_upkeep = time.monotonic() + UPKEEP_RETRY
         try:
-            busy = run_one()
+            busy = run_one(documents=False)
             if not busy and time.monotonic() - logged > HEALTH_EVERY:
                 record_source_health()
                 logged = time.monotonic()
