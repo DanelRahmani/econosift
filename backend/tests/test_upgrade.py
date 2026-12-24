@@ -12,7 +12,9 @@ def test_saved_transactions_are_imported_once(tmp_path):
     with sqlite3.connect(tmp_path / "axiomfinance.db") as old:
         old.execute("CREATE TABLE portfolio_transaction (id INTEGER PRIMARY KEY, ticker, date, type, quantity, price, fees, created_at)")
         old.execute("INSERT INTO portfolio_transaction VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ROW)
-    env = {k: v for k, v in os.environ.items() if k != "DATABASE_URL"} | {"ECONOSIFT_DATA_DIR": str(tmp_path)}
+    # Both set here: a .env (Docker) would otherwise point this at the live database.
+    env = os.environ | {"ECONOSIFT_DATA_DIR": str(tmp_path),
+                        "DATABASE_URL": f"sqlite:///{(tmp_path / 'econosift.db').as_posix()}"}
 
     def start():
         subprocess.run([sys.executable, "-c", "from backend.database import init_db; init_db()"], env=env, check=True)
