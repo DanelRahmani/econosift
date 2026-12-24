@@ -14,8 +14,6 @@ import logging
 import threading
 import time
 import zipfile
-from datetime import date
-from typing import Any
 
 import httpx
 import pandas as pd
@@ -134,21 +132,6 @@ def _parse_bis_flat(df: pd.DataFrame, iso2_filter: str | None = None,
 # Exchange rate conversion
 # ---------------------------------------------------------------------------
 
-def _convert_fx(df: pd.DataFrame, iso2: str) -> pd.DataFrame:
-    """Convert BIS exchange rates to standard FX convention.
-
-    BIS reports ALL rates as "units of foreign currency per 1 USD".
-    For EUR, GBP, AUD, NZD the standard quote is "USD per unit" → invert.
-    For others (JPY, CHF, CAD, etc.) the standard is "units per USD" → keep as-is.
-    """
-    df = df.copy()
-    if iso2 in INVERT_CURRENCIES:
-        # Standard is USD/unit: e.g. EUR/USD = 1 / (EUR per USD)
-        mask = df["value"] > 0
-        df.loc[mask, "value"] = 1.0 / df.loc[mask, "value"]
-    return df
-
-
 # ---------------------------------------------------------------------------
 # Public API — cached queries
 # ---------------------------------------------------------------------------
@@ -170,15 +153,6 @@ def cpi_yoy(iso2: str = "US", freq: str = "A") -> list[dict]:
     except Exception as exc:
         logger.warning("BIS CPI query failed for %s: %s", iso2, exc)
         return []
-
-
-@async_cached("bis_cpi")
-async def get_cpi(iso2: str = "US", freq: str = "A") -> list[dict]:
-    """Get CPI year-on-year % change for a country.
-
-    Returns list of {date, value} dicts where value is YoY % change.
-    """
-    return await asyncio.to_thread(cpi_yoy, iso2, freq)
 
 
 def _parse_policy_rates(df: pd.DataFrame, iso2_list: list[str], since: str | None = None) -> dict[str, dict]:
@@ -279,128 +253,6 @@ async def get_policy_rates_bulk(iso2_tuple: tuple[str, ...], since: str | None =
     except Exception as exc:
         logger.warning("BIS policy rates bulk query failed: %s", exc)
         return {}
-
-
-@async_cached("bis_policy")
-async def get_policy_rate(iso2: str = "US") -> list[dict]:
-    return await asyncio.to_thread(_get_policy_rate_sync, iso2)
-
-
-def _get_policy_rate_sync(iso2: str = "US") -> list[dict]:
-    """Get central bank policy rate history for a country (monthly).
-
-    Returns list of {date, value} dicts where value is % per year.
-    """
-    try:
-        df = _fetch_bis_zip("policy")
-        if df is None:
-            return []
-        parsed = _parse_bis_flat(df, iso2_filter=iso2, freq="M")
-        # Keep monthly time format
-        return [
-            {"date": str(r["period"]), "value": round(float(r["value"]), 4)}
-            for _, r in parsed.iterrows()
-        ]
-    except Exception as exc:
-        logger.warning("BIS policy rate query failed for %s: %s", iso2, exc)
-        return []
-
-
-@async_cached("bis_fx")
-async def get_fx_rate(iso2: str, freq: str = "A") -> list[dict]:
-    return await asyncio.to_thread(_get_fx_rate_sync, iso2, freq)
-
-
-def _get_fx_rate_sync(iso2: str, freq: str = "A") -> list[dict]:
-    """Get exchange rate vs USD for a currency (annual end-of-period).
-
-    Returns list of {date, value} dicts in standard FX convention.
-    BIS reports USD per foreign unit → converted to standard format.
-    """
-    try:
-        df = _fetch_bis_zip("fx")
-        if df is None:
-            return []
-        # End-of-period collection
-        col_coll = next(c for c in df.columns if "COLLECTION" in c)
-        df = df[df[col_coll].str.startswith("E:", na=False)]
-        parsed = _parse_bis_flat(df, iso2_filter=iso2, freq=freq)
-        parsed = _convert_fx(parsed, iso2)
-        return [
-            {"date": str(r["period"]), "value": round(float(r["value"]), 6)}
-            for _, r in parsed.iterrows()
-        ]
-    except Exception as exc:
-        logger.warning("BIS FX query failed for %s: %s", iso2, exc)
-        return []
-
-
-@async_cached("bis_credit_gap")
-async def get_credit_gap(iso2: str = "US") -> list[dict]:
-    return await asyncio.to_thread(_get_credit_gap_sync, iso2)
-
-
-def _get_credit_gap_sync(iso2: str = "US") -> list[dict]:
-    """Get credit-to-GDP gap for a country (quarterly).
-
-    Returns list of {date, value} dicts where value is % of GDP.
-    """
-    try:
-        df = _fetch_bis_zip("credit_gap")
-        if df is None:
-            return []
-        # Filter to credit-to-GDP gaps (C = gap: actual minus trend)
-        col_type = next(c for c in df.columns if "CG_DTYPE" in c)
-        df = df[df[col_type].str.startswith("C:", na=False)]
-        # All sectors, private non-financial
-        col_borrower = next(c for c in df.columns if "TC_BORROWERS" in c)
-        df = df[df[col_borrower].str.startswith("P:", na=False)]
-        parsed = _parse_bis_flat(df, iso2_filter=iso2, freq="Q")
-        return [
-            {"date": str(r["period"]), "value": round(float(r["value"]), 4)}
-            for _, r in parsed.iterrows()
-        ]
-    except Exception as exc:
-        logger.warning("BIS credit gap query failed for %s: %s", iso2, exc)
-        return []
-
-
-@async_cached("bis_property")
-async def get_property_prices(iso2: str = "US", real: bool = True) -> list[dict]:
-    return await asyncio.to_thread(_get_property_prices_sync, iso2, real)
-
-
-def _get_property_prices_sync(iso2: str = "US", real: bool = True) -> list[dict]:
-    """Get residential property price index for a country (quarterly, 2010=100).
-
-    Returns list of {date, value} dicts.  Set real=False for nominal prices.
-    BIS UNIT_MEASURE codes: 628 = index (2010=100), 771 = YoY% change.
-    VALUE column: R = real, N = nominal.
-    """
-    try:
-        df = _fetch_bis_zip("property")
-        if df is None:
-            return []
-        # Filter to index measure (628), not YoY changes (771)
-        col_measure = next(c for c in df.columns if "MEASURE" in c.upper())
-        df = df[df[col_measure].str.startswith("628:", na=False)]
-        # Filter real vs nominal via VALUE column
-        col_value_type = next((c for c in df.columns if c.startswith("VALUE:")), None)
-        if col_value_type:
-            prefix = "R:" if real else "N:"
-            df = df[df[col_value_type].str.startswith(prefix, na=False)]
-        # Residential only (exclude commercial) via REF_SECTOR if present
-        col_sector = next((c for c in df.columns if "REF_SECTOR" in c.upper()), None)
-        if col_sector:
-            df = df[df[col_sector].str.startswith("R:", na=False)]
-        parsed = _parse_bis_flat(df, iso2_filter=iso2, freq="Q")
-        return [
-            {"date": str(r["period"]), "value": round(float(r["value"]), 2)}
-            for _, r in parsed.iterrows()
-        ]
-    except Exception as exc:
-        logger.warning("BIS property price query failed for %s: %s", iso2, exc)
-        return []
 
 
 @async_cached("bis_property_bulk")

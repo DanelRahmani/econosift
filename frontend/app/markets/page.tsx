@@ -1,13 +1,14 @@
 "use client";
 
 import { useState, useEffect, Suspense, lazy, useMemo } from "react";
+import { apiQuery } from "@/lib/queries";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { api } from "@/lib/api";
 import { useUrlState } from "@/lib/useUrlState";
 import type { EventsResponse } from "@/lib/types";
 import { SearchBar } from "@/components/SearchBar";
-import { Card, Skeleton, ChartSkeleton, ScrollableTabBar, ExportPdfButton } from "@/components/ui";
+import { Card, Skeleton, ChartSkeleton, ScrollableTabBar, ExportPdfButton, PanelBoundary } from "@/components/ui";
 import { useSourceScope } from "@/components/provenance/SourceScope";
 import { provOf } from "@/lib/provenance";
 import { PriceChart } from "@/components/markets/PriceChart";
@@ -30,8 +31,8 @@ import type {
   TreemapResponse, SectorReturnsResponse,
   SectorFundamentalsResponse, SectorRotationResponse, SectorDrillResponse,
 } from "@/lib/types";
-import { useRefreshNonce } from "@/lib/refresh";
 import { useKeyboardShortcuts, tabKeys, tabStepKeys, periodKeys } from "@/lib/useKeyboardShortcuts";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 
 const ValuationTab = lazy(() =>
   import("@/components/markets/ValuationTab").then((m) => ({ default: m.ValuationTab }))
@@ -80,10 +81,15 @@ function MarketsPageInner() {
   const [showWatchlist, setShowWatchlist] = useState(false);
 
   // Sector state
-  const [secReturns, setSecReturns] = useState<SectorReturnsResponse | null>(null);
-  const [secFundamentals, setSecFundamentals] = useState<SectorFundamentalsResponse | null>(null);
-  const [secRotation, setSecRotation] = useState<SectorRotationResponse | null>(null);
-  const [secLoading, setSecLoading] = useState(false);
+  // Sector state
+  const onSectors = tab === "Sectors";
+  const secReturnsQ = useQuery({ ...apiQuery("sectorReturns"), enabled: onSectors });
+  const secFundamentalsQ = useQuery({ ...apiQuery("sectorFundamentals"), enabled: onSectors });
+  const secRotationQ = useQuery({ ...apiQuery("sectorRotation"), enabled: onSectors });
+  const secReturns = secReturnsQ.data ?? null;
+  const secFundamentals = secFundamentalsQ.data ?? null;
+  const secRotation = secRotationQ.data ?? null;
+  const secLoading = secReturnsQ.isLoading || secFundamentalsQ.isLoading || secRotationQ.isLoading;
   const [secPeriod, setSecPeriod] = useState<keyof SectorReturnsResponse["periods"]>("1d");
   // One scope per card: the returns response feeds two cards.
   const secKpiScope = useSourceScope(provOf(secReturns));
@@ -91,32 +97,12 @@ function MarketsPageInner() {
   const secRotationScope = useSourceScope(provOf(secRotation));
   const secFundScope = useSourceScope(provOf(secFundamentals));
   const [selectedSector, setSelectedSector] = useState<string | null>(null);
-  const [drillData, setDrillData] = useState<SectorDrillResponse | null>(null);
+  const { data: drillQueryData, isLoading: drillLoading } = useQuery({
+    ...apiQuery("sectorDrill", selectedSector ?? ""),
+    enabled: !!selectedSector,
+  });
+  const drillData = selectedSector ? drillQueryData ?? null : null;
   const drillScope = useSourceScope(provOf(drillData));
-  const [drillLoading, setDrillLoading] = useState(false);
-
-  const refreshNonce = useRefreshNonce(); // re-fetch on the Navbar's Refresh (P1-20)
-  useEffect(() => {
-    if (tab !== "Sectors") return;
-    let alive = true;
-    setSecLoading(true);
-    Promise.all([api.sectorReturns(), api.sectorFundamentals(), api.sectorRotation()])
-      .then(([r, f, rot]) => { if (alive) { setSecReturns(r); setSecFundamentals(f); setSecRotation(rot); } })
-      .catch(() => {})
-      .finally(() => { if (alive) setSecLoading(false); });
-    return () => { alive = false; };
-  }, [tab, refreshNonce]);
-
-  useEffect(() => {
-    if (!selectedSector) { setDrillData(null); return; }
-    let alive = true;
-    setDrillLoading(true);
-    api.sectorDrill(selectedSector)
-      .then((d) => { if (alive) setDrillData(d); })
-      .catch(() => { if (alive) setDrillData(null); })
-      .finally(() => { if (alive) setDrillLoading(false); });
-    return () => { alive = false; };
-  }, [selectedSector, refreshNonce]);
 
   // Treemap state
   const [tmIndex, setTmIndex] = useState<"sp500" | "ndx" | "dow">("sp500");
@@ -133,20 +119,11 @@ function MarketsPageInner() {
           ? periodKeys(PERIODS, period, (p) => setUrlState({ p }))
           : {}),
   });
-  const [tmData, setTmData] = useState<TreemapResponse | null>(null);
-  const [tmLoading, setTmLoading] = useState(false);
+  const { data: tmData = null, isLoading: tmLoading } = useQuery({
+    ...apiQuery("treemap", tmIndex, tmPeriod),
+    enabled: tab === "Treemap",
+  });
   const tmScope = useSourceScope(provOf(tmData));
-
-  useEffect(() => {
-    if (tab !== "Treemap") return;
-    let alive = true;
-    setTmLoading(true);
-    api.treemap(tmIndex, tmPeriod)
-      .then((r) => { if (alive) setTmData(r); })
-      .catch(() => {})
-      .finally(() => { if (alive) setTmLoading(false); });
-    return () => { alive = false; };
-  }, [tab, tmIndex, tmPeriod, refreshNonce]);
 
   // Redirect old deprecated tabs
   useEffect(() => {
@@ -164,17 +141,13 @@ function MarketsPageInner() {
   }, []);
 
   const { data: prices, isLoading: pricesLoading } = useQuery({
-    queryKey: ["market-prices", tickersKey, period, benchmark ?? ""],
-    queryFn: () => api.prices(tickersKey, period, benchmark || undefined),
-    staleTime: 5 * 60 * 1000,
-    enabled: tickers.length > 0,
+    ...apiQuery("prices", tickersKey, period, benchmark || undefined),
+    enabled: tab === "Overview" && tickers.length > 0,
   });
 
   const { data: risk, isLoading: riskLoading } = useQuery({
-    queryKey: ["market-risk", tickersKey, period, benchmark ?? ""],
-    queryFn: () => api.risk(tickersKey, period, undefined, benchmark || undefined),
-    staleTime: 5 * 60 * 1000,
-    enabled: tickers.length > 0,
+    ...apiQuery("risk", tickersKey, period, undefined, benchmark || undefined),
+    enabled: tab === "Overview" && tickers.length > 0,
   });
 
   const { data: eventsData } = useQuery({
@@ -186,7 +159,7 @@ function MarketsPageInner() {
       return results.filter((e): e is EventsResponse => e !== null);
     },
     staleTime: 30 * 60 * 1000,
-    enabled: tickers.length > 0,
+    enabled: tab === "Overview" && tickers.length > 0,
   });
 
   const events = eventsData ?? [];
@@ -301,9 +274,10 @@ function MarketsPageInner() {
         <Card><div className="text-text-muted">Search and add a ticker to begin.</div></Card>
       )}
 
+      <ErrorBoundary key={tab}>
       {tab === "Overview" && tickers.length > 0 && (
         <div className="space-y-6">
-          <QuoteCards tickers={tickers} />
+          <PanelBoundary name="Quotes" resetKey={tickersKey}><QuoteCards tickers={tickers} /></PanelBoundary>
           {risk && (
             <div className="space-y-4" {...riskScope}>
               {(risk.metrics ?? []).map((m) => {
@@ -353,14 +327,14 @@ function MarketsPageInner() {
             <h2 className="text-sm font-semibold mb-4 text-text-secondary">Normalised Price (base 100)</h2>
             {pricesLoading ? <Skeleton className="h-96" /> : prices && <PriceChart data={prices} events={events} />}
           </Card>
-          <SnowflakeChart ticker={tickers[0]} onAxisClick={handleSnowflakeClick} />
+          <PanelBoundary name="Snowflake score" resetKey={tickers[0]}><SnowflakeChart ticker={tickers[0]} onAxisClick={handleSnowflakeClick} /></PanelBoundary>
           <AiSummaryPanel
             summaryType="company"
             title="AI Analysis"
             options={tickers.map((t) => ({ key: t, label: t }))}
             onGenerate={(model, force, selected) => api.aiCompany(selected.join(",") || tickers[0], model, force)}
           />
-          <NewsFeed tickers={tickers} />
+          <PanelBoundary name="News" resetKey={tickersKey}><NewsFeed tickers={tickers} /></PanelBoundary>
         </div>
       )}
 
@@ -390,9 +364,9 @@ function MarketsPageInner() {
         <div className="space-y-6">
           {tickers.length > 0 ? (
             <>
-              <InstitutionalHolders ticker={tickers[0]} />
-              <InsiderActivity ticker={tickers[0]} />
-              <NewsFeed tickers={tickers} />
+              <PanelBoundary name="Institutional holders" resetKey={tickers[0]}><InstitutionalHolders ticker={tickers[0]} /></PanelBoundary>
+              <PanelBoundary name="Insider activity" resetKey={tickers[0]}><InsiderActivity ticker={tickers[0]} /></PanelBoundary>
+              <PanelBoundary name="News" resetKey={tickersKey}><NewsFeed tickers={tickers} /></PanelBoundary>
             </>
           ) : (
             <Card><div className="text-text-muted">Search and add a ticker to begin.</div></Card>
@@ -527,6 +501,7 @@ function MarketsPageInner() {
           <ShortInterestPanel />
         </Suspense>
       )}
+      </ErrorBoundary>
     </div>
   );
 }

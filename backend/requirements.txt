@@ -1,12 +1,11 @@
 setuptools
 fastapi
 uvicorn[standard]
-yfinance>=0.2.40
+yfinance>=1.7.0
 fredapi
 wbgapi
 ecbdata
 pandas-datareader
-imfp
 dbnomics
 httpx
 pandas
@@ -17,10 +16,8 @@ cachetools
 # Phase 0-12 additions
 arch
 edgartools>=5.59,<6  # Form 4 parsing uses the 5.x Form4.market_trades API
-financedatabase
 wikitextparser
 eurostat
-finnhub-python
 openpyxl
 xlrd>=2.0.1
 pyarrow

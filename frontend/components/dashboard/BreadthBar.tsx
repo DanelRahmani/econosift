@@ -1,11 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import { LineChart, Line, ResponsiveContainer, YAxis } from "recharts";
-import { api } from "@/lib/api";
-import { useRefreshNonce } from "@/lib/refresh";
-import type { BreadthResponse } from "@/lib/types";
-import { Skeleton } from "@/components/ui";
+import { useQuery } from "@tanstack/react-query";
+import { apiQuery } from "@/lib/queries";
+import { Skeleton, DataAsOf } from "@/components/ui";
 import { fmtNum } from "@/lib/format";
 import { MetricTooltip } from "@/components/MetricTooltip";
 import { useSourceScope } from "@/components/provenance/SourceScope";
@@ -17,20 +15,8 @@ import { provOf } from "@/lib/provenance";
  * oscillator, and the cumulative advance-decline line as a sparkline.
  */
 export function BreadthBar({ index = "sp500" }: { index?: string }) {
-  const [data, setData] = useState<BreadthResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const { data = null, isLoading: loading } = useQuery(apiQuery("breadth", index));
   const scope = useSourceScope(provOf(data));
-
-  const refreshNonce = useRefreshNonce(); // re-fetch on the page's Refresh (P1-20)
-  useEffect(() => {
-    let alive = true;
-    setLoading(true);
-    api.breadth(index)
-      .then((r) => alive && setData(r))
-      .catch(() => alive && setData(null))
-      .finally(() => alive && setLoading(false));
-    return () => { alive = false; };
-  }, [index, refreshNonce]);
 
   if (loading && !data) return <Skeleton className="h-20" />;
   if (!data || data.status === "unavailable" || !data.total)
@@ -50,7 +36,7 @@ export function BreadthBar({ index = "sp500" }: { index?: string }) {
           Market Breadth · S&amp;P 500
         </h2>
         <span className="text-xs text-text-muted font-mono">
-          {data.total} stocks · {String(data.asOf ?? "—")}
+          {data.total} stocks · <DataAsOf data={data} label="" />
         </span>
       </div>
 

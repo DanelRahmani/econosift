@@ -83,8 +83,8 @@ def _buyback_ratio(info: dict, fin: dict, cf: dict) -> float:
     return -flow / ni
 
 
-def _fetch_aaa_yield() -> float:
-    """Fetch Moody's AAA corporate bond yield from FRED (percent). Fallback 5.0."""
+def _fetch_aaa_yield() -> float | None:
+    """Moody's AAA corporate bond yield from FRED (percent); None when FRED has no answer."""
     try:
         from ..config import FRED_API_KEY
         if FRED_API_KEY:
@@ -112,14 +112,14 @@ def _fetch_aaa_yield() -> float:
     except Exception:
         pass
 
-    return 5.0  # fallback: 5%
+    return None
 
 
 # Cache AAA yield in module-level variable per process (decorated via cached below)
 from ..cache import cached as _cached
 
 @_cached("aaa_yield")
-def _get_aaa_yield() -> float:
+def _get_aaa_yield() -> float | None:
     return _fetch_aaa_yield()
 
 
@@ -341,6 +341,8 @@ def _model_graham_formula(ctx: _Ctx) -> dict:
 
     # Moody's AAA yield in percent
     aaa_yield = _get_aaa_yield()
+    if aaa_yield is None:
+        return _locked_model(NAME, "Moody's AAA bond yield is unavailable from FRED right now")
 
     # V = EPS × (8.5 + 2g) × 4.4 / Y
     value = eps * (8.5 + 2.0 * growth_whole) * 4.4 / aaa_yield
@@ -786,8 +788,10 @@ def provenance(bundle: dict, result: dict, beta: float | None, root: str = "valu
     w: dict = result.get("wacc") or {}
     ccy = result.get("currency")
 
-    def y(field: str, **kw) -> dict:
-        return pv.yahoo(sym, f"info.{field}", **kw)
+    from .. import fundamentals_store as fs
+
+    def y(field: str, **kw) -> dict:  # "currentPrice (else regularMarketPrice)" names its first field
+        return fs.field_ref(bundle, field.split(" ")[0], **kw)
 
     fx = result.get("statementFx") or {}
     fx_note = (f"Statement-currency figures (debt, cash, EBITDA, cash flow) are converted from {fx['from']} to "
@@ -947,7 +951,8 @@ def provenance(bundle: dict, result: dict, beta: float | None, root: str = "valu
             "TTM ROE capped at 25% and fades linearly to ke by year 5; book grows by ROE_t × retention, "
             "retention = 1 − dividend payout − net buybacks / net income (clamped to 0–1); no terminal value",
             [y("bookValue"), y("returnOnEquity"), ke, y("payoutRatio"),
-             pv.yahoo(sym, "Annual cash-flow statement: net common stock issuance / repurchases, and net income")]),
+             fs.statement_ref(bundle, "Annual cash-flow statement: net common stock issuance / repurchases, "
+                                      "and net income")]),
         "EPV (Earnings Power Value)": (
             "(EBIT × (1 − tax rate) / WACC − net debt) / shares; tax rate 21% if unavailable",
             [y("ebit (else statement EBIT / Operating Income)"), k("wacc", "taxRate"), k("wacc", "wacc"), net_debt,
@@ -958,7 +963,7 @@ def provenance(bundle: dict, result: dict, beta: float | None, root: str = "valu
         if name == "DCF (Two-Stage)":
             d = (m.get("detail") or {}).get("inputs")
             if d:
-                sub = dcf_engine.provenance(sym, {"inputs": d, "currency": ccy}, k("models", name, "detail"),
+                sub = dcf_engine.provenance(bundle, {"inputs": d, "currency": ccy}, k("models", name, "detail"),
                                             growth=growth, wacc=k("wacc", "wacc"))
                 prov.update(sub)
                 prov[k("models", name)] = sub[k("models", name, "detail")]

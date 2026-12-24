@@ -1,6 +1,7 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
-import { api } from "@/lib/api";
+import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { apiQuery } from "@/lib/queries";
 import type { TreasuryNoiseData } from "@/lib/types";
 import { Card, ChartSkeleton, chartPalette } from "@/components/ui";
 import { useSourceScope } from "@/components/provenance/SourceScope";
@@ -15,7 +16,7 @@ import {
   CartesianGrid,
   ReferenceLine,
 } from "recharts";
-import { useRefreshNonce } from "@/lib/refresh";
+import { capPoints } from "@/lib/series";
 
 function fmt(v: number | null | undefined, decimals = 2, suffix = ""): string {
   return v != null ? `${v.toFixed(decimals)}${suffix}` : "—";
@@ -32,20 +33,15 @@ function Kpi({ label, value, sub, prov }: { label: string; value: string; sub: s
 }
 
 export function CurveNoiseTab() {
-  const [data, setData] = useState<TreasuryNoiseData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const noiseQ = useQuery(apiQuery("yieldNoise"));
+  const data = useMemo<TreasuryNoiseData | null>(
+    () => (noiseQ.isError ? { error: "unavailable" } : noiseQ.data ?? null),
+    [noiseQ.isError, noiseQ.data],
+  );
+  const loading = noiseQ.isLoading;
   const [full, setFull] = useState(false);
   const pal = chartPalette("dark");
   const scope = useSourceScope(provOf(data));
-
-  const refreshNonce = useRefreshNonce(); // re-fetch on the Navbar's Refresh (P1-20)
-  useEffect(() => {
-    api
-      .yieldNoise()
-      .then(setData)
-      .catch(() => setData({ error: "unavailable" }))
-      .finally(() => setLoading(false));
-  }, [refreshNonce]);
 
   const chart = useMemo(() => {
     const src = full ? data?.history ?? [] : data?.recent ?? [];
@@ -105,7 +101,7 @@ export function CurveNoiseTab() {
           Higher = the curve is more dislocated relative to a smooth three-factor shape.
         </p>
         <ResponsiveContainer width="100%" height={280}>
-          <AreaChart data={chart}>
+          <AreaChart data={capPoints(chart)}>
             <CartesianGrid strokeDasharray="3 3" stroke={pal.grid} />
             <XAxis dataKey="date" tick={{ fontSize: 10 }} interval="preserveStartEnd" />
             <YAxis tickFormatter={(v) => `${v}`} tick={{ fontSize: 11 }} />

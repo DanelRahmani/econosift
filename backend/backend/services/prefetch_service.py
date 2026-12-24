@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import datetime, timezone
 
 import httpx
@@ -18,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 STAGGER_S = 1.5
 STAGGER_HEAVY = 5.0   # Extra spacing for treemap / screener / ticker batch calls
-BASE_URL = "http://localhost:8000/api"
+BASE_URL = f"http://127.0.0.1:{os.getenv('ECONOSIFT_PORT') or 8000}/api"
 
 # Tiers that need extra rate-limit spacing (index in the task list)
 _HEAVY_TIERS: set[int] | None = None  # computed lazily when tasks are built
@@ -131,7 +132,6 @@ def _prefetch_tasks() -> list[tuple[str, str, str, dict | None]]:
         # ── Tier 5: FX & research ────────────────────────────────────
         ("FX — Latest rates",           "GET", "/macro/fx",          {"base": "USD", "targets": "EUR,GBP,JPY,CHF,AUD,CAD"}),
         ("FX — PPP",                    "GET", "/macro/fx/ppp",      None),
-        ("Fama-French Factors",         "GET", "/macro/fama-french", None),
 
         # ── Tier 6: Popular tickers ──────────────────────────────────
         ("Ticker — AAPL+MSFT prices",   "GET", "/market/prices",     {"tickers": "AAPL,MSFT", "period": "1y"}),
@@ -205,24 +205,41 @@ async def _prefetch_one(client: httpx.AsyncClient, label: str, method: str, path
 
 
 def _ensure_bulk_data() -> None:
-    """Start a background bulk-data download if the World Bank parquet files are
-    missing, so Atlas and other bulk-backed views have local data to read.
+    """Start a background bulk-data download if the World Bank data is not
+    stored yet, so Atlas and other bulk-backed views have local data to read.
 
     Best-effort and non-blocking — the live API fallback covers the gap while
     the download runs. No-op if bulk data already exists or a run is in flight.
     """
     try:
-        from .bulk_data_service import (
-            DATA_DIR as _BULK_DIR,
-            is_bulk_running,
-            refresh_all_bulk_data,
-        )
-        if is_bulk_running() or any(_BULK_DIR.glob("wb_*.parquet")):
+        from .. import store
+        from .bulk_data_service import is_bulk_running, refresh_all_bulk_data
+        if is_bulk_running() or store.series_stored_at("wb_gdp_growth"):
             return
         logger.info("Prefetch: no World Bank bulk data found — starting background download")
         asyncio.create_task(asyncio.to_thread(refresh_all_bulk_data))
     except Exception as exc:
         logger.warning("Prefetch: bulk-data kickoff failed: %s", exc)
+
+
+# Pages built from multi-megabyte downloads (BIS, World Bank, IMF): opened cold they take 5-25 s.
+SLOW_PAGES = ("/macro/centralbanks", "/policy/tracker", "/yield/curves", "/stability/currency-crisis",
+              "/stability/banking", "/sovereign/risk", "/macro/credit-gaps", "/macro/housing/global")
+WARM_DELAY = 20.0  # seconds after boot, so the first page opened goes first
+
+
+async def warm_slow_pages(app) -> None:
+    """Build the slow pages once after boot, one at a time, so none is cold when opened.
+
+    They are read through the app itself: a cached page costs nothing, an old one is refreshed.
+    """
+    await asyncio.sleep(WARM_DELAY)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+        for path in SLOW_PAGES:
+            try:
+                await client.get("/api" + path, timeout=120.0)
+            except Exception as exc:
+                logger.warning("warm-up of %s failed: %s", path, exc)
 
 
 async def run_prefetch() -> dict:

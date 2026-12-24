@@ -13,8 +13,6 @@ from typing import Any
 
 import numpy as np
 import yfinance as yf
-from scipy.optimize import brentq
-from scipy.stats import norm
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -121,6 +119,7 @@ def bs_price(
 
     Returns None on any domain error.
     """
+    from scipy.stats import norm
     if T <= 0 or sigma <= 0 or S <= 0 or K <= 0:
         return None
     try:
@@ -153,6 +152,7 @@ def bs_greeks(
     dict with keys: delta, gamma, theta (per calendar day), vega (per 1 % IV),
     rho. All values are float or None on domain error.
     """
+    from scipy.stats import norm
     null = {"delta": None, "gamma": None, "theta": None, "vega": None, "rho": None}
     if T <= 0 or sigma <= 0 or S <= 0 or K <= 0:
         return null
@@ -219,6 +219,7 @@ def iv_backsolve(
     Returns annualised IV (e.g. 0.30 for 30 %) or None on failure.
     Bounds: [0.001, 20.0].
     """
+    from scipy.optimize import brentq
     if T <= 0 or S <= 0 or K <= 0 or market_price <= 0:
         return None
     try:

@@ -1,5 +1,77 @@
 # Changelog — EconoSift
 
+## 2026-12-24 — Faster pages and stored data
+
+Phases 65–71. The app now keeps its data on your computer and updates it in the background, instead of
+downloading it again each time you open a page.
+
+### Faster
+
+- Downloads start 3 seconds after launch instead of 2 minutes, and quotes are fetched at any hour, not only
+  while US markets are open.
+- Stability, Yield, Central Banks and Sovereign Risk used to take over 25 seconds or time out. The first visit
+  can still be slow; after that they open in about 1–2 seconds.
+- Going back to a page you just viewed no longer downloads it again.
+- Price histories download six at a time, and opening the Screener or Calendar no longer holds them up.
+- The Calendar reads stored earnings and dividend dates instead of asking Yahoo about every company.
+- The desktop app no longer loses about 2 seconds per connection on Windows.
+
+### Added
+
+- **Strategy Lab** (Research): run your own strategy with trading costs, against the companies that were in the
+  index at the time. Uploads are off by default and are not available in the desktop app.
+- US company fundamentals come from SEC filings, dated by when they were filed. Set `EDGAR_IDENTITY` to turn
+  this on; without it, Yahoo figures are used.
+- Panels show how old their data is, or that it is still loading, and fill in by themselves.
+- If one panel fails, the rest of the page still works.
+
+### Changed
+
+- **"Save to Server" now also deletes** transactions you removed locally.
+- Backtests include companies that have since left the index. This lowers some results: the momentum example
+  went from 14.75% to 13.50% a year.
+- World Bank and IMF data come from new addresses; the old ones hung or no longer exist.
+
+### Fixed
+
+- Calendar events appeared under the wrong day for anyone east of UTC.
+- The custom equity shock in Portfolio was 100 times too large.
+- Portfolio profit and loss ignored current prices, and saving transactions twice duplicated them.
+- Links from Insider, Momentum and Sectors opened the wrong company.
+- Year-to-date and momentum figures used the wrong starting day; ETFs, indices and currencies had no % change.
+- The 2008 and dot-com stress tests had no data.
+- A failed bond-yield download was replaced with a made-up 5%. The Graham valuation now says it is unavailable.
+- Currency Crisis showed rising reserves with a minus sign.
+- Days missed while the computer was off are now filled in.
+
+### Security
+
+- Other websites open in your browser can no longer change the app's data or settings.
+- Python dependencies are pinned to tested versions.
+
+### Removed
+
+- Five unused API endpoints: FX history, annual Fama-French, portfolio drawdown, portfolio benchmarks and the
+  single wiki term.
+- The old 173 MB installer in the repository, about 4,000 lines of dead code, and most backend tests
+  (about 1,450 down to 91).
+
+### Upgrading
+
+- The app builds a new database, `econosift.db`, and downloads market data again on first launch. Expect the
+  first few minutes to be incomplete.
+- Transactions saved with "Save to Server" are copied over. Saved AI summaries are not. The old
+  `axiomfinance.db` is left in place.
+
+### Known issues
+
+- Start-up time is unchanged: the backend takes about 5–8 seconds, longer on the first launch.
+- Two versions of the F-Score and Altman Z-Score can still disagree for the same company.
+
+---
+
+# Build history by phase
+
 ## Phase 51+ — Responsiveness and first-run setup (2026-10)
 
 - **Phase 51 — cold-start latency (P1-14).** Measured on a cold backend with the startup jobs running and 6 concurrent requests, like a browser: the 45-endpoint burst took 940 s (one endpoint never answered in 10 min); now 247 s, worst endpoint 128 s (under nginx's 180 s), zero event-loop stalls. Causes fixed: the cache's single-flight lock was per function, so every cold FRED / World Bank / yfinance fetch app-wide queued behind one another (now per key); SQLite cache reads/writes ran on the event loop and froze the server for up to 229 s while warm-up jobs held the write lock; BIS bulk downloads/parses and the recession probit, curve-noise and oil-shock fits ran on the loop; `/valuation/full` fetched in series. FRED's limiter only spaced requests (peaked at 159/min against FRED's 120/min cap, 28 failures cached as silent gaps): it now holds a 110/minute window and retries a rate-limited series once. Remaining floor: ~200 FRED calls at 120/min on a truly cold start.
@@ -19,6 +91,14 @@
 - **Phase 62 — small correctness fixes (2026-10-03).** AI summaries for several selected Markets tickers fetch each ticker's own data and compare them (they summarised one "combined entity" with the first ticker's price; old ones are regenerated). The Screener's ROIC uses the WACC's tax rate like Markets, instead of an unbounded provision ÷ pretax rate that tax benefits and one-off charges distorted.
 - **Phase 63 — plumbing and UX (2026-10-07).** pytest pins its own throwaway DB, so container runs can no longer wipe the live cache. nginx makes HTML revalidate and hashed chunks immutable, so a redeploy needs no hard refresh. Stored snapshots (13F, insider, country profiles, AI summaries, sector drill, snowflake batch, World Bank bulk files) are dated by their build time. One fraction-in percent formatter. The bare-list endpoints carry their own provenance and Admin flags pre-upgrade cache entries. Long country bar charts show every label. Number keys pick tabs and ←/→ step periods. The 13F panel shows % of shares outstanding and, after an on-request download of the previous quarter, the QoQ change. The desktop backend dies with the app even on a force-kill (Windows Job Object).
 - **Phase 64 — remaining P2/P3 issues (2026-10-07).** Policy tracker on official BIS policy rates (ECB deposit facility, Fed target midpoint) with labelled proxy fallback; breadth and Fear & Greed count point-in-time index members; the screener prunes symbols that left every tracked index; sovereign default output is a risk score and rank, not a probability; the M&A page is merger news, not parsed deals; `[` / `]` step tabs; the audit's low-severity math/data fixes (IV30 total variance, Calmar CAGR, GK overnight term, DDM single growth, unknown currency never USD, monthly-CPI real yields, honest banking field names, theme tokens); IMF/Fama-French and bundled data dated by their files; 52-week highs/lows definition documented; seven dead components removed. Implemented through haiku/sonnet work packets with a fresh-context spec review. Follow-up (2026-10-08): DDM locks below a 2 pp ke − g spread (KO 424 → locked); Central Banks tab and FX carry on BIS official rates; breadth membership note shown; AltGr tab shortcuts and a footer hint; Dividends axis in the quote currency; Policy & Sovereign and Scenario Lab removed from the nav (old links redirect); shared `KpiTile` / `KpiStrip` / `ControlBar` on three pages; the flaky event-loop test made relative.
+- **Phase 65 — stop the bleeding (2026-10-15, branch `refactor/data-layer`).** Phase 65.0 checked every planned data source live (results in `docs/plans/REFACTOR_PROPOSALS.md` §8). The cache never stores an empty DataFrame/Series. ~25 async routes no longer run blocking Yahoo/SQLite/Damodaran calls on the event loop. nginx no longer re-sends timed-out requests. All yfinance traffic passes per-endpoint token buckets with circuit breakers: chart 8/s, everything else 2/s (measured clean at 10/s and 2/s). Index-wide batches are low priority, so in-page requests go first. Boot runs no Yahoo job and no screener warm-up; the Yahoo crons run after the US close. react-query retries once (long retry only while the desktop backend is starting), GETs time out at 25 s, and every tabbed page isolates tab failures in an error boundary. Cold-cache Docker gate, before → after: `/admin/health` 1.3 s → 0.26 s (and 3.3 s → 0.26 s while a heavy request runs); quote 0.22 → 1.9 s, prices 1.7 → 1.1 s, risk 5.7 → 4.2 s, Fear & Greed 0.25 → 5.3 s, indices 7.8 → 4.7 s; zero Yahoo 429s. Breadth/treemap/movers still exceed 120 s cold (~4,100 chart requests per cold start), and treemap times out even warm, as before. Both are the Phase 66–67 store's job.
+- **Phase 66 — one database + fetcher (2026-10-15, branch `refactor/data-layer`).** Everything lives in one SQLite file, `econosift.db` (built fresh; `axiomfinance.db`, `screener_cache.db` and the Parquet files are no longer read). New `store.py` holds the plan's market-data schema (`price_daily` WITHOUT ROWID, quotes, fundamentals, `macro_series`, `fx_daily`, `source_health`, `fetch_queue`) with batched writes and `store.prices()`. A single fetcher thread works a persisted queue: the first start backfills the full daily history of all 518 S&P 500/NDX/Dow members (4.44 M bars, 51 k splits/dividends, ~1,040 chart requests, resumed correctly across a restart), then re-fetches a fifth of them each weekday. A `yf.screen` snapshot (5 calls, 518/518 live) runs every 15 min in market hours and twice after the close, writing today's bar and queueing a re-fetch when a previous close disagrees with the stored history (a split). World Bank, IMF, Fama-French and BIS downloads, insider trades and 13F holders moved from Parquet into tables. Admin shows backfill progress, the queue, and each Yahoo bucket's requests today. Fixed a pre-existing Fama-French parser bug that stored 12 misdated annual rows instead of ~1,200 months. yfinance floor raised to 1.7.0. Gate: 1,346 backend tests pass; `/admin/health` 0.35 s cold; cold page endpoints unchanged from Phase 65, since pages still fetch live until Phase 67.
+- **Phase 67 — pages read from the store (2026-10-15, branch `refactor/data-layer`).** `get_close_frame` / `get_volume_frame` / `get_ohlc_frame` read `price_daily`, `get_quote` reads the 15-min snapshot (else the last stored bars), `get_market_caps` reads the snapshot's caps, so every caller (treemap, breadth, movers, sectors, screener, risk, portfolio, technicals, markets, Fama-French) reads the database with unchanged signatures. Index rosters and point-in-time membership come from the store instead of Wikipedia; Fear & Greed ranks the recorded SPY put/call ratio. A symbol not stored yet is queued for the fetcher (a quote says `status: pending`) and a result missing it is not cached as fresh; responses are dated by their newest stored bar or quote. Intraday snapshots also fill ^GSPC/^NDX/^DJI/^VIX, the close pass gives every stored symbol today's bar, and a snapshot clears the page caches built from it. Gate, cold cache: **0 Yahoo requests** across all measured page opens (was ~4,100); breadth, movers and treemap went from >120 s to 3.3 s / 2.6 s / 1.3 s; warm p95 0.31 s; 1,354 backend tests and 48/48 Playwright (4 cold-start reruns). Company fundamentals (`.info`) still load live until Phase 68.
+- **Phase 68 — SEC fundamentals (2026-10-15, branch `refactor/data-layer`).** SEC EDGAR is the fundamentals source: a 5 req/s SEC guard with an `EDGAR_IDENTITY` User-Agent (Admin warns when unset), ticker→CIK mapping, a resumable companyfacts backfill (543/545 companies, 5½ min, 550 requests) into `fundamental` keyed by filing date, the §8.3 fallback chains (revenue ×8, derived liabilities, cash, shares), Q4 = FY − Q1..Q3 from filed numbers, and a nightly ~10-call frames check that re-fetches only companies with a new filing. `get_info` now builds its bundle from SEC facts + the 15-min snapshot + a weekly-rotated stored copy of Yahoo-only fields, so valuation, ratios, screener, corporate health, dividends, DuPont, Snowflake, the analyst panel, sector ETFs and short interest make **0 Yahoo calls on page open**, and the screener refresh makes **0 `.info` calls**. Provenance names SEC (CIK, period, filing) vs snapshot vs stored Yahoo copy. The FX, put/call + IV30 and screener jobs run on the fetcher thread. The gate fixed stale tags, share-basis mismatches (snapshot count wins beyond 10%) and a sqlite/GIL thread convoy. Warm p95 0.055 s; per-company summary rows took cold DuPont from 15 s to 0.5 s and S&P 500 earnings quality from ~19 s to 0.8 s. 1,396 backend tests, tsc clean, Playwright 48/48 (3 cold-start reruns).
+- **Phase 69 — frontend data layer (2026-10-16, branch `refactor/data-layer`).** ~75 components moved from `useEffect` fetches to react-query via `apiQuery()` (key = api.ts method + args, stale time per data class), so a tab switch or a return to a page within the stale time makes **0 requests** (measured on Macro, Markets, Research, Yield and Dashboard); time to real content after in-app navigation is 0.12–0.37 s per page on a warm backend. Responses show when their data was stored ("as of 14:45 ET") or "Loading data…" while the fetcher has them queued, and pending responses poll until stored (a never-seen ticker resolved in 11 s without reload). `PanelBoundary` keeps one broken panel from blanking a tab; Research/Portfolio/Yield tabs lazy-load; charts draw ≤500 points with animation off. CI's Playwright job runs against recorded `/api` fixtures (no Docker) and passes; backend 1,399, Playwright live 49/49 (1 cold-start rerun), mocked 48 + 1 skipped.
+- **Phase 70 — backtesting v2 (2026-10-16, branch `refactor/data-layer`).** Backtests run on the store over the point-in-time universe: former index members' history is fetched (120 gained it; 210 have none on Yahoo and are listed, not filled), and `pit.Feed` shows a strategy only members on t, bars up to t rescaled to what was quoted then (stored closes carry later splits), and SEC facts filed before t. Signal backtests read the store with unchanged shapes (momentum top quintile 14.75% → 13.50% CAGR once survivorship is removed). Strategy plugins (`generate_weights(ctx)`, costs on turnover, daily equity/drawdown, Sharpe, file SHA-256 + data snapshot) run in a sandboxed subprocess: no API keys, chroot + nobody, rlimits and a seccomp no-network filter in Docker, Job-object memory cap on Windows, refused in the desktop build; uploads off by default (Admin toggle) and refused cross-site. Walk-forward picks parameters in-sample and reports out-of-sample only. Research → Strategy Lab tab with a 🔴 Run Analysis button and an upload warning. Gate: a 10-year monthly PIT S&P 500 run of an uploaded strategy takes 30 s, 235 MB sandbox peak, 0 external requests; network, DB-file and future-bar attempts fail. Backend 1,438+ tests, tsc clean, Playwright live 50/50 (3 cold-start reruns).
+- **Phase 71 — audit repairs, part 1 (2026-12-22, branch `refactor/phase-71-repairs`).** Fixed wrong calendar days east of UTC, the 100x custom equity shock, P&L that ignored current prices, duplicated saved transactions, links that opened the wrong company, gaps after a missed close snapshot and other audit findings; refused writes from other websites; pinned Python dependencies (`backend/constraints.txt`); removed ~4,000 lines of dead code. Checked with pytest, tsc, lint, the mocked Playwright suite and a live fetcher run; the Docker gate has not been run. Next steps and architecture options: `docs/plans/PHASE_71_SIMPLIFICATION.md`.
+- **Phase 71 — speed, part 2 (2026-12-22, branch `refactor/phase-71-repairs`).** Measured on a copy of the owner's desktop database. Downloads start 3 s after launch (was 120 s), quotes come first and at any hour, and price histories run six at a time: quotes in about 15 s (that install never had any), the whole S&P 500 in about 2 min. World Bank series come from one CSV each (the JSON API hung for 50+ s) and IMF from the DataMapper API (the old host no longer exists); both are stored, refreshed weekly after launch, and a page waits at most 6 s for one that is missing. Calendar reads stored earnings and dividends instead of two Yahoo calls per company. Saved pages are served for 30 days while they refresh (was 24 h). Price histories are written 2,000 rows per statement and company details download on their own thread, so open pages no longer stall price downloads. Price tables are read one packed row per symbol, so background work no longer slows the dashboard several times over. The desktop app calls 127.0.0.1 (`localhost` cost 2 s per connection on Windows). "Save to Server" also removes transactions deleted locally. Removed: about 1,360 backend test cases, five unused endpoints, three unread download jobs, `imfp`, and the old installer.
 
 ## Phase 45–50 — Data & calculation audit, and right-click → Source (2026-10-01)
 

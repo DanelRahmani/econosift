@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -11,22 +10,50 @@ from datetime import datetime, timezone
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
-from . import cache
+from . import cache, rate_limit
 
 STALE_HEADER = "X-Data-Stale"
 # Sent by a page's Refresh button (P1-20): this GET recomputes the cached data
 # it reads instead of serving it (see cache.set_refresh).
 REFRESH_HEADER = "X-Cache-Refresh"
 
-from .middleware import DeduplicationMiddleware
+from .middleware import SameOriginWritesMiddleware
 from .routers import (
-    market, valuation, ratios, search, macro,
-    portfolio, screener, admin, dashboard, treemap, calendar, risk, options,
-    market_data, snowflake, sector, technicals, atlas, research, credit,
-    yield_curve, policy, sovereign, scenario, wiki, corporate, dividend, insider,
-    mergers, factbook, crossborder, stability, ai,
+    admin,
+    ai,
+    atlas,
+    calendar,
+    corporate,
+    credit,
+    crossborder,
+    dashboard,
+    dividend,
+    factbook,
+    insider,
+    macro,
+    market,
+    market_data,
+    mergers,
+    options,
+    policy,
+    portfolio,
+    ratios,
+    research,
+    risk,
+    scenario,
+    screener,
+    search,
+    sector,
+    snowflake,
+    sovereign,
+    stability,
+    strategies,
+    technicals,
+    treemap,
+    valuation,
+    wiki,
+    yield_curve,
 )
-from .services import screener_service
 
 # Threads behind asyncio.to_thread. Python's default, min(32, cpu + 4), is sized
 # for CPU work, but nearly every call here waits on the network (yfinance, World
@@ -46,16 +73,30 @@ def install_io_executor() -> None:
 async def lifespan(app: FastAPI):
     install_io_executor()
     from .database import init_db
-    from .services.jobs import start_scheduler
     from .services import errorlog
+    from .services.jobs import start_scheduler
     # Capture source failures in memory so the Admin page can surface them;
     # every service degrades quietly by design, which otherwise makes a broken
     # provider indistinguishable from a genuinely empty result.
     errorlog.install()
+    # Every yfinance request now passes one global token bucket + circuit
+    # breaker, so no burst of page loads or jobs can flood Yahoo into 429s.
+    rate_limit.install_yfinance_guard()
     init_db()
-    threading.Thread(target=screener_service.warm_all, daemon=True).start()
     scheduler = start_scheduler()
+    # The fetcher fills econosift.db in the background (first run: a one-time
+    # history backfill; later runs resume or find it done).
+    from . import fetcher
+    if os.getenv("FETCHER_ENABLED", "true").lower() == "true":
+        fetcher.start(fetcher.START_DELAY)
+    warm = None
+    if scheduler:
+        from .services.prefetch_service import warm_slow_pages
+        warm = asyncio.create_task(warm_slow_pages(app))
     yield
+    if warm:
+        warm.cancel()
+    fetcher.stop()
     if scheduler:
         scheduler.shutdown(wait=False)
 
@@ -120,7 +161,8 @@ app.add_middleware(
     # browser hides the header from fetch().
     expose_headers=[STALE_HEADER],
 )
-app.add_middleware(DeduplicationMiddleware)
+app.add_middleware(SameOriginWritesMiddleware, allowed_origins=_DEFAULT_ORIGINS + _extra_origins)
+app.state.allowed_origins = frozenset(_DEFAULT_ORIGINS + _extra_origins)  # strategies.same_origin_only
 
 
 @app.get("/health")
@@ -162,3 +204,4 @@ app.include_router(factbook.router)
 app.include_router(crossborder.router)
 app.include_router(stability.router)
 app.include_router(ai.router)
+app.include_router(strategies.router)

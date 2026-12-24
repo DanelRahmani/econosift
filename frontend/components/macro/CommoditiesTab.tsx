@@ -1,7 +1,7 @@
 "use client";
-import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
-import type { CommoditiesData, CommodityRow } from "@/lib/types";
+import { useQuery } from "@tanstack/react-query";
+import { apiQuery } from "@/lib/queries";
+import type { CommodityRow } from "@/lib/types";
 import { Card } from "@/components/ui";
 import { useSourceScope } from "@/components/provenance/SourceScope";
 import { provOf } from "@/lib/provenance";
@@ -18,7 +18,7 @@ import {
   AreaChart,
   Area,
 } from "recharts";
-import { useRefreshNonce } from "@/lib/refresh";
+import { capPoints } from "@/lib/series";
 
 const GRID = "rgba(255,255,255,0.08)";
 
@@ -67,19 +67,8 @@ function pct(v: number | null) {
 }
 
 export function CommoditiesTab() {
-  const [data, setData] = useState<CommoditiesData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+  const { data = null, isLoading: loading, isError: error } = useQuery(apiQuery("macroCommodities"));
   const scope = useSourceScope(provOf(data));
-
-  const refreshNonce = useRefreshNonce(); // re-fetch on the Navbar's Refresh (P1-20)
-  useEffect(() => {
-    api
-      .macroCommodities()
-      .then(setData)
-      .catch(() => setError(true))
-      .finally(() => setLoading(false));
-  }, [refreshNonce]);
 
   if (loading) {
     return (
@@ -180,7 +169,7 @@ export function CommoditiesTab() {
             optimism / supply shock).
           </p>
           <ResponsiveContainer width="100%" height={220}>
-            <LineChart data={goldOilData}>
+            <LineChart data={capPoints(goldOilData)}>
               <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
               <XAxis dataKey="date" tick={{ fontSize: 10 }} interval="preserveStartEnd" />
               <YAxis tick={{ fontSize: 11 }} />
@@ -205,7 +194,7 @@ export function CommoditiesTab() {
             Equal-weighted basket of major commodities, indexed to 100 at inception.
           </p>
           <ResponsiveContainer width="100%" height={220}>
-            <AreaChart data={commodityIndexData}>
+            <AreaChart data={capPoints(commodityIndexData)}>
               <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
               <XAxis dataKey="date" tick={{ fontSize: 10 }} interval="preserveStartEnd" />
               <YAxis tick={{ fontSize: 11 }} />

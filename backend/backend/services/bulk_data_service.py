@@ -1,8 +1,9 @@
 """Bulk data downloader: World Bank, Fama-French, IMF WEO.
 
 Downloads large historical datasets in bulk instead of making hundreds of
-individual API calls.  Data is stored as Parquet files under data/bulk/
-for fast local reads.  Falls back to existing per-request API calls on failure.
+individual API calls.  The World Bank, IMF and Fama-French datasets are
+stored in econosift.db (``macro_series``, Phase 66); the Factbook JSON stays
+under data/bulk/.  Falls back to existing per-request API calls on failure.
 
 Run weekly or manually from the admin panel.
 """
@@ -14,11 +15,15 @@ import logging
 import pathlib
 import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import httpx
 import pandas as pd
+from cachetools import TTLCache
 
+from .. import store
+from ..cache import mark_incomplete
 from ..config import DATA_DIR as _APP_DATA_DIR
 
 logger = logging.getLogger(__name__)
@@ -65,7 +70,7 @@ def is_bulk_running() -> bool:
 def get_bulk_status() -> dict:
     s = _load_status()
     result = {}
-    for key in ("worldbank", "famafrench", "imf_weo", "bis", "factbook", "factbook_profiles"):
+    for key in ("worldbank", "famafrench", "imf_weo", "factbook", "factbook_profiles"):
         entry = s.get(key, {})
         result[key] = {
             "last_ok": entry.get("last_ok"),
@@ -78,82 +83,112 @@ def get_bulk_status() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# World Bank - wbgapi bulk fetch per indicator
+# World Bank - one CSV per indicator: every country, the full history
 # ---------------------------------------------------------------------------
 
-WB_INDICATORS = {
-    "NY.GDP.MKTP.KD.ZG": "gdp_growth",
-    "FP.CPI.TOTL.ZG":    "inflation",
-    "SL.UEM.TOTL.ZS":    "unemployment",
-    "GC.DOD.TOTL.GD.ZS": "debt_gdp",
-    "BN.CAB.XOKA.GD.ZS": "current_account",
-    "NY.GDP.PCAP.KD":    "gdp_per_capita",
-}
+# The JSON API serves 1,000 rows a page and often hangs; the CSV is one small file.
+WB_CSV_URL = "https://api.worldbank.org/v2/en/indicator/{}?downloadformat=csv"
+# Used by pages but not selectable in the Macro indicator list (INDICATOR_MAP).
+WB_EXTRA = {"reserves_total": "FI.RES.TOTL.CD", "ppp_factor": "PA.NUS.PPP",
+            "cash_balance": "GC.BAL.CASH.GD.ZS"}
+PAGE_TIMEOUT = 6.0    # a page waits at most this long for a series that is not stored yet
+BULK_TIMEOUT = 30.0
+_unavailable: TTLCache = TTLCache(maxsize=256, ttl=600)  # series that just failed: don't make the next page wait too
 
 
-def _download_worldbank() -> dict:
-    total_rows = 0
-    errors = []
-    import wbgapi as wb
+def _wb_codes() -> dict[str, str]:
+    from ..sources.source_worldbank import INDICATOR_MAP
+    return {**INDICATOR_MAP, **WB_EXTRA}
 
-    for series_id, label in WB_INDICATORS.items():
+
+def _store_worldbank(key: str, timeout: float) -> int:
+    """Download one World Bank indicator and store it whole."""
+    code = _wb_codes()[key]
+    resp = httpx.get(WB_CSV_URL.format(code), timeout=timeout, follow_redirects=True)
+    resp.raise_for_status()
+    with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+        name = next(n for n in zf.namelist() if n.startswith("API_"))
+        df = pd.read_csv(zf.open(name), skiprows=4)
+    years = [c for c in df.columns if c.isdigit()]
+    long = df.melt("Country Code", years, "year", "value").dropna()
+    rows = list(zip(long["Country Code"], long["year"], long["value"].astype(float)))
+    if not rows:
+        raise ValueError(f"World Bank {code}: no data in the CSV")
+    return store.replace_series(f"wb_{key}", rows, "World Bank")
+
+
+def _store_imf(key: str, timeout: float) -> int:
+    """Download one IMF WEO indicator (all countries, projections included) and store it whole."""
+    code = IMF_INDICATORS[key]
+    resp = httpx.get(f"{IMF_URL}/indicators/{code}", timeout=timeout)
+    resp.raise_for_status()
+    data = (resp.json().get("values") or {}).get(code) or {}
+    rows = [(iso3, y, float(v)) for iso3, years in data.items() for y, v in (years or {}).items() if v is not None]
+    if not rows:
+        raise ValueError(f"IMF {code}: no data")
+    return store.replace_series(f"imf_{key}", rows, "IMF WEO (DataMapper)")
+
+
+def _download_each(save, keys) -> dict:
+    """Store several series, four at a time. One failure doesn't stop the rest."""
+    def one(key):
         try:
-            df = wb.data.DataFrame(
-                series_id, economy="all", time=range(1960, 2030),
-                labels=False, skipBlanks=True,
-            )
-            if df is None or df.empty:
-                errors.append(f"{label}: no data from wbgapi")
-                continue
-
-            rows = []
-            for economy, row_data in df.iterrows():
-                for col, val in row_data.items():
-                    year_str = str(col).replace("YR", "")
-                    try:
-                        year = int(year_str)
-                        v = float(val)
-                        if pd.notna(v):
-                            rows.append({"iso3": str(economy), "year": year, "value": v})
-                    except (ValueError, TypeError):
-                        continue
-
-            if not rows:
-                errors.append(f"{label}: no parseable rows")
-                continue
-
-            result = pd.DataFrame(rows)
-            path = DATA_DIR / f"wb_{label}.parquet"
-            result.to_parquet(path, index=False)
-            total_rows += len(result)
-            logger.info("World Bank %s: %d rows -> %s", label, len(result), path)
+            return save(key, BULK_TIMEOUT), None
         except Exception as exc:
-            errors.append(f"{label}: {exc}")
-            logger.warning("World Bank %s download failed: %s", label, exc)
-
-    return {"rows": total_rows, "error": "; ".join(errors) if errors else None}
-
-
-def worldbank_path(indicator_key: str) -> pathlib.Path | None:
-    """The downloaded World Bank parquet for an indicator key, or None if not downloaded."""
-    from ..sources.source_worldbank import INDICATOR_MAP as WB_MAP
-    label = WB_INDICATORS.get(WB_MAP.get(indicator_key) or "")
-    path = DATA_DIR / f"wb_{label}.parquet" if label else None
-    return path if path is not None and path.exists() else None
+            logger.warning("bulk %s %s failed: %s", save.__name__, key, exc)
+            return 0, f"{key}: {type(exc).__name__}"
+    with ThreadPoolExecutor(4) as pool:
+        done = list(pool.map(one, keys))
+    errors = [e for _, e in done if e]
+    return {"rows": sum(n for n, _ in done), "error": "; ".join(errors) or None}
 
 
-def load_worldbank(indicator_key: str, iso3_list: list[str],
+def _load(prefix: str, save, key: str, countries: list[str] | None, start: int, end: int) -> pd.DataFrame | None:
+    """A stored series as columns iso3, year, value. One that isn't stored yet is
+    downloaded with a short timeout; None (and the page marked incomplete) if that fails."""
+    series = f"{prefix}_{key}"
+    if store.series_stored_at(series) is None:
+        try:
+            if series in _unavailable:
+                raise TimeoutError("failed a moment ago")
+            save(key, PAGE_TIMEOUT)
+        except Exception as exc:
+            _unavailable[series] = True
+            logger.warning("%s is not stored and could not be fetched: %s", series, exc)
+            mark_incomplete()
+            return None
+    return _annual(series, countries, start, end)
+
+
+def worldbank_stored_at(indicator_key: str) -> str | None:
+    """When the World Bank download for an indicator key was stored, or None if it wasn't."""
+    return store.series_stored_at(f"wb_{indicator_key}")
+
+
+def _annual(series: str, countries: list[str] | None, start: int, end: int) -> pd.DataFrame | None:
+    """A stored annual series as columns iso3, year, value; None when not downloaded."""
+    if store.series_stored_at(series) is None:
+        return None
+    df = store.read_series(series, countries)
+    df = df.rename(columns={"country": "iso3"})
+    df["year"] = df["date"].astype(int)
+    return df[(df["year"] >= start) & (df["year"] <= end)][["iso3", "year", "value"]]
+
+
+def load_worldbank(indicator_key: str, iso3_list: list[str] | None,
                    start: int, end: int) -> pd.DataFrame | None:
-    path = worldbank_path(indicator_key)
-    if path is None:
+    if indicator_key not in _wb_codes():
         return None
-    try:
-        df = pd.read_parquet(path)
-        mask = df["iso3"].isin(iso3_list) & (df["year"] >= start) & (df["year"] <= end)
-        return df[mask]
-    except Exception as exc:
-        logger.warning("load_worldbank failed for %s: %s", indicator_key, exc)
-        return None
+    return _load("wb", _store_worldbank, indicator_key, iso3_list, start, end)
+
+
+def by_country(df: pd.DataFrame | None) -> dict[str, dict[int, float]]:
+    """{iso3: {year: value}} from a loaded series."""
+    out: dict[str, dict[int, float]] = {}
+    if df is not None:
+        for iso3, year, value in df.itertuples(index=False):
+            out.setdefault(iso3, {})[int(year)] = float(value)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -162,7 +197,7 @@ def load_worldbank(indicator_key: str, iso3_list: list[str],
 
 FF_URL = ("https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/"
           "ftp/F-F_Research_Data_Factors_CSV.zip")
-FF_PATH = DATA_DIR / "ff_factors.parquet"
+FF_FACTORS = ("mkt_rf", "smb", "hml", "rf")
 
 
 def _download_famafrench(client: httpx.Client | None = None) -> dict:
@@ -178,17 +213,12 @@ def _download_famafrench(client: httpx.Client | None = None) -> dict:
             )
             raw = zf.read(csv_name).decode("utf-8", errors="replace")
 
-        lines = raw.splitlines()
-        data_start = 0
-        for i, line in enumerate(lines):
-            if line.strip() == "" and i > 3:
-                data_start = i + 1
-                break
-
+        # Monthly rows are keyed YYYYMM. The file's annual table follows, keyed
+        # YYYY; reading those as YYYYMM turned 2001-2012 into months of "year 20".
         rows = []
-        for line in lines[data_start:]:
+        for line in raw.splitlines():
             parts = line.split(",")
-            if len(parts) < 5:
+            if len(parts) < 5 or not (parts[0].strip().isdigit() and len(parts[0].strip()) == 6):
                 continue
             try:
                 year_mon = int(parts[0].strip())
@@ -210,26 +240,34 @@ def _download_famafrench(client: httpx.Client | None = None) -> dict:
         if not rows:
             raise Exception("no data rows parsed from FF CSV")
 
-        df = pd.DataFrame(rows)
-        df.to_parquet(FF_PATH, index=False)
-        return {"rows": len(df), "error": None}
+        n = 0
+        for f in FF_FACTORS:
+            n += store.replace_series(f"ff_{f}", [("US", r["date"][:7], r[f]) for r in rows if r[f] is not None],
+                                      "Kenneth R. French Data Library")
+        return {"rows": n, "error": None}
     except Exception as exc:
         logger.warning("Fama-French download failed: %s", exc)
         return {"rows": 0, "error": str(exc)}
 
 
-def famafrench_path() -> pathlib.Path | None:
-    """The downloaded Fama-French parquet, or None if not downloaded."""
-    return FF_PATH if FF_PATH.exists() else None
+def famafrench_stored_at() -> str | None:
+    """When the Fama-French factors were stored, or None if they weren't."""
+    return store.series_stored_at("ff_mkt_rf")
 
 
 def load_famafrench(start_year: int = 2000) -> pd.DataFrame | None:
-    path = famafrench_path()
-    if path is None:
+    """Monthly factors (decimals) as columns date ('YYYY-MM-01'), year, month, mkt_rf, smb, hml, rf."""
+    if famafrench_stored_at() is None:
         return None
     try:
-        df = pd.read_parquet(path)
-        return df[df["year"] >= start_year]
+        wide = pd.concat({f: store.read_series(f"ff_{f}").set_index("date")["value"] for f in FF_FACTORS},
+                         axis=1).sort_index()
+        df = wide.reset_index(names="month_key")
+        df["date"] = df["month_key"] + "-01"
+        df["year"] = df["month_key"].str[:4].astype(int)
+        df["month"] = df["month_key"].str[5:7].astype(int)
+        df = df[["date", "year", "month", *FF_FACTORS]]
+        return df[df["year"] >= start_year].reset_index(drop=True)
     except Exception as exc:
         logger.warning("load_famafrench failed: %s", exc)
         return None
@@ -240,212 +278,28 @@ def load_famafrench(start_year: int = 2000) -> pd.DataFrame | None:
 # ---------------------------------------------------------------------------
 
 IMF_URL = "https://www.imf.org/external/datamapper/api/v1"
-IMF_PATH = DATA_DIR / "imf_weo.parquet"
 
 IMF_INDICATORS = {
-    "NGDP_RPCH":   "gdp_growth",
-    "PCPIPCH":     "inflation",
-    "LUR":         "unemployment",
-    "GGXWDG_NGDP": "debt_gdp",
-    "BCA_NGDPD":   "current_account",
-    "NGDPDPC":     "gdp_per_capita",
+    "gdp_growth":      "NGDP_RPCH",
+    "inflation":       "PCPIPCH",
+    "unemployment":    "LUR",
+    "debt_gdp":        "GGXWDG_NGDP",
+    "current_account": "BCA_NGDPD",
+    "gdp_per_capita":  "NGDPDPC",
+    "fiscal_balance":  "GGXCNL_NGDP",
 }
 
 
-def _download_imf() -> dict:
-    """Download IMF WEO indicators one at a time (multi-indicator API returns empty)."""
-    total_rows = 0
-    errors = []
-
-    for imf_code, label in IMF_INDICATORS.items():
-        try:
-            data_resp = httpx.get(
-                f"{IMF_URL}/indicators/{imf_code}", timeout=60,
-            )
-            data_resp.raise_for_status()
-            raw = data_resp.json()
-            values = raw.get("values", {})
-            indicator_data = values.get(imf_code, {})
-            if not indicator_data:
-                errors.append(f"{label}: no data")
-                continue
-
-            rows = []
-            for iso3, years in indicator_data.items():
-                if not iso3 or not isinstance(years, dict):
-                    continue
-                for year_str, val in years.items():
-                    try:
-                        year = int(year_str)
-                        if year < 1980 or year > 2030:
-                            continue
-                        rows.append({
-                            "iso3": iso3,
-                            "indicator": label,
-                            "year": year,
-                            "value": float(val) if val is not None else None,
-                        })
-                    except (ValueError, TypeError):
-                        continue
-
-            if not rows:
-                errors.append(f"{label}: no parseable rows")
-                continue
-
-            df = pd.DataFrame(rows)
-            df = df.dropna(subset=["value"])
-            # Store per-indicator for faster loading
-            path = DATA_DIR / f"imf_{label}.parquet"
-            df.to_parquet(path, index=False)
-            total_rows += len(df)
-            logger.info("IMF %s: %d rows -> %s", label, len(df), path)
-        except Exception as exc:
-            errors.append(f"{label}: {exc}")
-            logger.warning("IMF %s download failed: %s", label, exc)
-
-    return {"rows": total_rows, "error": "; ".join(errors) if errors else None}
+def imf_stored_at(indicator_key: str) -> str | None:
+    """When the IMF WEO download for an indicator key was stored, or None if it wasn't."""
+    return store.series_stored_at(f"imf_{indicator_key}")
 
 
-def imf_path(indicator_key: str) -> pathlib.Path | None:
-    """The downloaded IMF WEO parquet for an indicator key, or None if not downloaded."""
-    from ..sources.source_imf import INDICATOR_MAP as IMAP
-    label = IMF_INDICATORS.get(IMAP.get(indicator_key) or "")
-    path = DATA_DIR / f"imf_{label}.parquet" if label else None
-    return path if path is not None and path.exists() else None
-
-
-def load_imf(indicator_key: str, iso2_list: list[str],
+def load_imf(indicator_key: str, iso3_list: list[str] | None,
              start: int, end: int) -> pd.DataFrame | None:
-    from ..config import iso2_to_iso3
-
-    path = imf_path(indicator_key)
-    if path is None:
+    if indicator_key not in IMF_INDICATORS:
         return None
-
-    iso3_set = {iso2_to_iso3(c) for c in iso2_list}
-    try:
-        df = pd.read_parquet(path)
-        mask = df["iso3"].isin(iso3_set) & (df["year"] >= start) & (df["year"] <= end)
-        return df[mask]
-    except Exception as exc:
-        logger.warning("load_imf failed for %s: %s", indicator_key, exc)
-        return None
-
-
-# ---------------------------------------------------------------------------
-# BIS — Bulk CSV ZIP downloads (CPI, policy rates, exchange rates)
-# ---------------------------------------------------------------------------
-
-# Currencies where standard quote is USD per unit → BIS value must be inverted
-# BIS uses ISO 3166-1 alpha-2 country codes: XM = Euro area, GB = UK, AU = Australia, NZ = New Zealand
-BIS_INVERT_CURRENCIES = {"XM", "GB", "AU", "NZ"}
-
-BIS_DATASETS = {
-    "bis_cpi": {
-        "zip_key": "cpi",
-        "measure_filter": ("MEASURE", "771:"),   # YoY % change
-        "freq": "A",
-        "iso2_filter": None,  # all countries
-        "label": "BIS CPI (YoY %)",
-    },
-    "bis_policy": {
-        "zip_key": "policy",
-        "measure_filter": None,
-        "freq": "M",
-        "iso2_filter": None,
-        "label": "BIS Policy Rates",
-    },
-    "bis_fx": {
-        "zip_key": "fx",
-        "measure_filter": ("COLLECTION", "E:"),  # End of period
-        "freq": "A",
-        "iso2_filter": None,
-        "label": "BIS Exchange Rates",
-    },
-    "bis_credit_gap": {
-        "zip_key": "credit_gap",
-        "measure_filter": ("CG_DTYPE", "C:"),  # C = credit-to-GDP gap (actual minus trend)
-        "freq": "Q",
-        "iso2_filter": None,
-        "label": "BIS Credit-to-GDP Gaps",
-    },
-}
-
-
-def _download_bis_dataset(ds: dict) -> dict:
-    """Download and parse a single BIS dataset, store as parquet."""
-    import io as _io, zipfile as _zipfile
-
-    url_map = {
-        "cpi":          "https://data.bis.org/static/bulk/WS_LONG_CPI_csv_flat.zip",
-        "policy":       "https://data.bis.org/static/bulk/WS_CBPOL_csv_flat.zip",
-        "fx":           "https://data.bis.org/static/bulk/WS_XRU_csv_flat.zip",
-        "credit_gap":   "https://data.bis.org/static/bulk/WS_CREDIT_GAP_csv_flat.zip",
-    }
-    url = url_map.get(ds["zip_key"])
-    if not url:
-        return {"rows": 0, "error": "unknown dataset"}
-
-    try:
-        resp = httpx.get(url, timeout=90)
-        resp.raise_for_status()
-        with _zipfile.ZipFile(_io.BytesIO(resp.content)) as zf:
-            csv_name = [n for n in zf.namelist() if n.endswith(".csv")][0]
-            df = pd.read_csv(zf.open(csv_name), low_memory=False)
-
-        # Filter by measure if specified
-        if ds["measure_filter"]:
-            col_name, prefix = ds["measure_filter"]
-            col = next(c for c in df.columns if col_name in c)
-            df = df[df[col].str.startswith(prefix, na=False)]
-
-        # Parse columns
-        col_area = next(c for c in df.columns if "REF_AREA" in c)
-        col_time = next(c for c in df.columns if "TIME_PERIOD" in c)
-        col_val  = next(c for c in df.columns if "OBS_VALUE" in c)
-        col_freq = next((c for c in df.columns if "FREQ" in c), None)
-
-        # Extract ISO2
-        df = df.copy()
-        df["iso2"] = df[col_area].str.extract(r"^([A-Z]{2}):")
-
-        # Frequency filter
-        freq = ds["freq"]
-        if col_freq and freq:
-            freq_map = {"A": "A:", "Q": "Q:", "M": "M:"}
-            df = df[df[col_freq].str.startswith(freq_map[freq], na=False)]
-
-        # Parse value
-        df["value"] = pd.to_numeric(df[col_val], errors="coerce")
-        df = df[df["value"].notna()]
-
-        # Parse time
-        time_val = df[col_time]
-        if freq == "A":
-            df["year"] = pd.to_numeric(time_val, errors="coerce")
-            df = df[df["year"].notna()]
-            df["year"] = df["year"].astype(int)
-        elif freq == "M":
-            df["date"] = time_val  # Keep as YYYY-MM
-        elif freq == "Q":
-            df["date"] = time_val  # Keep as YYYY-QQ
-
-        # Exchange rate conversion: BIS reports ALL as "foreign per USD"
-        if ds["zip_key"] == "fx":
-            for ccy in BIS_INVERT_CURRENCIES:
-                mask = (df["iso2"] == ccy) & (df["value"] > 0)
-                df.loc[mask, "value"] = 1.0 / df.loc[mask, "value"]
-
-        # Select output columns
-        out_cols = ["iso2", "year" if freq == "A" else "date", "value"]
-        result = df[[c for c in out_cols if c in df.columns]].dropna()
-
-        path = DATA_DIR / f"{ds['zip_key']}.parquet"
-        result.to_parquet(path, index=False)
-        return {"rows": len(result), "error": None}
-    except Exception as exc:
-        logger.warning("BIS %s download failed: %s", ds["zip_key"], exc)
-        return {"rows": 0, "error": str(exc)}
+    return _load("imf", _store_imf, indicator_key, iso3_list, start, end)
 
 
 # ---------------------------------------------------------------------------
@@ -500,7 +354,7 @@ def _download_factbook_profiles() -> dict:
         resp = httpx.get(FACTBOOK_ZIP_URL, timeout=180, follow_redirects=True)
         resp.raise_for_status()
 
-        import zipfile as _zf, tempfile as _tf, shutil as _sh
+        import zipfile as _zf, tempfile as _tf
 
         FACTBOOK_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -571,12 +425,11 @@ def _download_all_bulk_datasets(status: dict) -> None:
 
     with httpx.Client(timeout=120) as client:
         try:
-            wb = _download_worldbank()
+            wb = _download_each(_store_worldbank, _wb_codes())
             status["worldbank"] = {
                 "last_attempt": now,
                 "last_ok": now if not wb["error"] else status.get("worldbank", {}).get("last_ok"),
                 "error": wb["error"], "rows": wb["rows"],
-                "size_kb": _dir_size(DATA_DIR, "wb_"),
             }
         except Exception as exc:
             status["worldbank"] = {**status.get("worldbank", {}), "last_attempt": now, "error": str(exc)}
@@ -587,48 +440,19 @@ def _download_all_bulk_datasets(status: dict) -> None:
                 "last_attempt": now,
                 "last_ok": now if not ff["error"] else status.get("famafrench", {}).get("last_ok"),
                 "error": ff["error"], "rows": ff["rows"],
-                "size_kb": _file_size(FF_PATH),
             }
         except Exception as exc:
             status["famafrench"] = {**status.get("famafrench", {}), "last_attempt": now, "error": str(exc)}
 
         try:
-            imf = _download_imf()
+            imf = _download_each(_store_imf, IMF_INDICATORS)
             status["imf_weo"] = {
                 "last_attempt": now,
                 "last_ok": now if not imf["error"] else status.get("imf_weo", {}).get("last_ok"),
                 "error": imf["error"], "rows": imf["rows"],
-                # IMF WEO is stored as one parquet per indicator (imf_*.parquet),
-                # not a single imf_weo.parquet — sum them for the reported size.
-                "size_kb": _dir_size(DATA_DIR, "imf_"),
             }
         except Exception as exc:
             status["imf_weo"] = {**status.get("imf_weo", {}), "last_attempt": now, "error": str(exc)}
-
-        # BIS datasets
-        total_bis_rows = 0
-        for ds_key, ds_config in BIS_DATASETS.items():
-            try:
-                bis_result = _download_bis_dataset(ds_config)
-                total_bis_rows += bis_result["rows"]
-                if bis_result["error"]:
-                    status["bis"] = {
-                        **status.get("bis", {}),
-                        "last_attempt": now,
-                        "error": (status.get("bis", {}).get("error", "") + "; " + bis_result["error"]).strip("; "),
-                        "rows": total_bis_rows,
-                        "size_kb": _dir_size(DATA_DIR, "cpi") or _dir_size(DATA_DIR, "policy") or _dir_size(DATA_DIR, "fx") or _dir_size(DATA_DIR, "crossborder"),
-                    }
-                else:
-                    status["bis"] = {
-                        "last_attempt": now,
-                        "last_ok": now,
-                        "error": None,
-                        "rows": total_bis_rows,
-                        "size_kb": _dir_size(DATA_DIR, "cpi") or _dir_size(DATA_DIR, "policy") or _dir_size(DATA_DIR, "fx") or _dir_size(DATA_DIR, "crossborder"),
-                    }
-            except Exception as exc:
-                status["bis"] = {**status.get("bis", {}), "last_attempt": now, "error": str(exc)}
 
         # Factbook
         try:

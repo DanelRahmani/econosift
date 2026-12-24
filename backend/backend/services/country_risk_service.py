@@ -54,31 +54,9 @@ def _signal(indicator: str, value: float | None) -> str | None:
     return None
 
 
-def _fetch_wb_sync(wb_code: str, start: int, end: int) -> dict[str, dict[int, float]]:
-    try:
-        import wbgapi as wb
-        import pandas as pd
-        df = wb.data.DataFrame(wb_code, economy="all", time=range(start, end + 1),
-                               labels=False, skipBlanks=True)
-        out: dict[str, dict[int, float]] = {}
-        if df is None or df.empty:
-            return out
-        for economy, row in df.iterrows():
-            year_map: dict[int, float] = {}
-            for col, val in row.items():
-                yr_str = str(col).replace("YR", "")
-                try:
-                    y = int(yr_str)
-                    if pd.notna(val):
-                        year_map[y] = float(val)
-                except (ValueError, TypeError):
-                    continue
-            if year_map:
-                out[str(economy)] = year_map
-        return out
-    except Exception:
-        log.exception("_fetch_wb_sync failed for %s", wb_code)
-        return {}
+async def _wb(key: str, start: int, end: int) -> dict[str, dict[int, float]]:
+    from .bulk_data_service import by_country, load_worldbank
+    return by_country(await asyncio.to_thread(load_worldbank, key, None, start, end))
 
 
 def _latest(year_map: dict, min_year: int = 2018) -> tuple[float | None, int | None]:
@@ -159,8 +137,8 @@ async def get_country_risk(countries: tuple[str, ...] | None = None) -> dict:
         atlas_service._wb_timeline("current_account", start, end),
         atlas_service._wb_timeline("inflation",       start, end),
         atlas_service._wb_timeline("unemployment",    start, end),
-        asyncio.to_thread(_fetch_wb_sync, _NEW_WB_CODES["fiscal_balance"], start, end),
-        asyncio.to_thread(_fetch_wb_sync, _NEW_WB_CODES["reserves_total"], start, end),
+        _wb("cash_balance", start, end),
+        _wb("reserves_total", start, end),
         atlas_service._imf_timeline("debt_gdp",       start, end),
         atlas_service._imf_timeline("fiscal_balance", start, end),
     )

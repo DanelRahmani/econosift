@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
+import { useQuery } from "@tanstack/react-query";
+import { apiQuery } from "@/lib/queries";
 import type { CountryRate } from "@/lib/types";
-import { Card } from "@/components/ui";
+import { Card, PanelBoundary } from "@/components/ui";
 import { useSourceScope } from "@/components/provenance/SourceScope";
 import { provOf, type Provenance } from "@/lib/provenance";
 import { ValuationEngine } from "@/components/markets/ValuationEngine";
@@ -22,18 +23,14 @@ export function ValuationTab({
   period?: string;
   onNavigateTab?: (tab: string) => void;
 }) {
-  const [countryRates, setCountryRates] = useState<CountryRate[]>([]);
   const [selectedCountry, setSelectedCountry] = useState("");
   const [customWacc, setCustomWacc] = useState<number | null>(null);
   const [showInfo, setShowInfo] = useState(false);
-  const [ratesProv, setRatesProv] = useState<Provenance | undefined>(undefined);
-  const ratesScope = useSourceScope(ratesProv);
 
-  useEffect(() => {
-    api.riskFreeRates().then((r) => {
-      if (r.rates?.length) { setCountryRates(r.rates); setRatesProv(provOf(r)); }
-    }).catch(() => {});
-  }, []);
+  const { data: ratesData } = useQuery(apiQuery("riskFreeRates"));
+  const countryRates: CountryRate[] = ratesData?.rates ?? [];
+  const ratesProv: Provenance | undefined = ratesData?.rates?.length ? provOf(ratesData) : undefined;
+  const ratesScope = useSourceScope(ratesProv);
 
   useEffect(() => {
     setSelectedCountry("");
@@ -115,7 +112,7 @@ export function ValuationTab({
         </div>
       </Card>
 
-      <ValuationEngine tickers={tickers} onNavigateTab={onNavigateTab} />
+      <PanelBoundary name="Valuation engine" resetKey={tickers.join(",")}><ValuationEngine tickers={tickers} onNavigateTab={onNavigateTab} /></PanelBoundary>
       <div>
         <h2 className="text-sm font-semibold mb-3 text-text-secondary">
           Interactive Two-Stage DCF
@@ -123,7 +120,7 @@ export function ValuationTab({
         <p className="text-xs text-text-muted mb-3">
           Starts from the same assumptions as the DCF model above (the ticker&apos;s WACC and growth); move the sliders to stress them.
         </p>
-        <DcfPanel tickers={tickers} sharedWacc={customWacc} />
+        <PanelBoundary name="DCF" resetKey={tickers.join(",")}><DcfPanel tickers={tickers} sharedWacc={customWacc} /></PanelBoundary>
       </div>
     </div>
   );

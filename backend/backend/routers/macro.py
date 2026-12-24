@@ -5,7 +5,6 @@ import asyncio
 import io
 import logging
 from datetime import date, timedelta
-from typing import Any
 
 import pandas as pd
 import requests
@@ -18,7 +17,7 @@ from ..config import COUNTRIES, INDICATORS
 from ..services import macro_service
 from ..services import regime_service
 from ..services import yfinance_service as yfs
-from ..sources import source_frankfurter, source_datareader, source_imf
+from ..sources import source_frankfurter, source_imf
 from ..sources._annual import yoy_pct
 
 log = logging.getLogger(__name__)
@@ -193,21 +192,6 @@ async def fx(base: str = "USD", targets: str = "EUR,GBP,JPY"):
     return pv.attach(result, _fx_provenance(result["base"], {c: day for c in result["rates"]}, "rates", day))
 
 
-@router.get("/fx/history")
-async def fx_history(
-    base: str = "USD",
-    targets: str = "EUR,GBP,JPY",
-    start: str = "2020-01-01",
-    end: str = Query(default_factory=lambda: date.today().isoformat()),
-):
-    tgt = tuple(t.strip().upper() for t in targets.split(",") if t.strip())
-    result = await source_frankfurter.history(base.upper(), tgt, start, end)
-    if result.get("error") or not any(s["data"] for s in result.get("series", [])):
-        return result
-    last = {s["currency"]: s["data"][-1]["date"] for s in result["series"] if s["data"]}
-    return pv.attach(result, _fx_provenance(result["base"], last, "series", max(last.values())))
-
-
 @router.get("/snapshot")
 async def snapshot(countries: str = Query(...)):
     """Latest headline indicators per country for side-by-side comparison cards."""
@@ -245,10 +229,9 @@ async def forecast(
             units=macro_service.get_unit(indicator) or None, frequency="annual",
             flags=("estimate",) if estimated else (),
             note=f"Projections run to {s['data'][-1]['year']}." if estimated and s["data"] else None)
-    # The downloaded WEO file is read first when it exists: date the data by it.
-    from ..services.bulk_data_service import imf_path
-    bulk = imf_path(indicator)
-    if bulk is not None and (when := pv.file_time(bulk)):
+    # The downloaded WEO data is read first when it is stored: date the data by it.
+    from ..services.bulk_data_service import imf_stored_at
+    if when := imf_stored_at(indicator):
         for r in prov.values():
             r["fetchedAt"] = when
     return pv.attach(result, prov)
@@ -307,25 +290,6 @@ async def yield_curve():
 async def regime_series(country: str = "US", start: int = 2000):
     """2×2 Goldilocks regime classifier: quarterly GDP growth vs CPI inflation (historical series)."""
     return await asyncio.to_thread(regime_service.regime_series, country.upper(), start)
-
-
-@router.get("/fama-french")
-async def fama_french():
-    factors = await asyncio.to_thread(source_datareader.fama_french)
-    result = {"factors": factors}
-    if not factors:
-        return result
-    ref = pv.ref(
-        "kenfrench", "F-F_Research_Data_Factors", "Fama/French 3 factors (Mkt-RF, SMB, HML) and RF",
-        units="% per calendar year", frequency="annual", observed=str(max(f["year"] for f in factors)),
-        note="Ken French's annual table, or the monthly factors compounded to complete calendar years "
-             "when the bulk file is present.")
-    # The downloaded factor file is read first when it exists: date the data by it.
-    from ..services.bulk_data_service import famafrench_path
-    bulk = famafrench_path()
-    if bulk is not None and (when := pv.file_time(bulk)):
-        ref["fetchedAt"] = when
-    return pv.attach(result, {"*": ref})
 
 
 # ---------------------------------------------------------------------------
@@ -468,10 +432,9 @@ def _macro_series_refs(indicator: str, entry: dict, *, actuals_only: bool = Fals
             ref_ = pv.label_to_ref(label, series=series, **kw)
         ref_["title"] = f"{next((i['label'] for i in INDICATORS if i['id'] == indicator), indicator)} ({label})"
         if label == source_imf.SOURCE_LABEL:
-            # The downloaded WEO file is read first when it exists: date the data by it.
-            from ..services.bulk_data_service import imf_path
-            bulk = imf_path(indicator)
-            if bulk is not None and (when := pv.file_time(bulk)):
+            # The downloaded WEO data is read first when it is stored: date the data by it.
+            from ..services.bulk_data_service import imf_stored_at
+            if when := imf_stored_at(indicator):
                 ref_["fetchedAt"] = when
         refs.append(ref_)
     return refs
@@ -622,6 +585,14 @@ async def inflation(country: str = Query("US", description="ISO2 country code (F
     ]))
 
 
+def _recession_ref(recessions: list[dict]) -> dict:
+    return pv.fred(
+        "USREC", _FRED_META["USREC"][0], units="0/1 indicator", frequency="monthly",
+        transform="runs of months flagged 1 become {start, end} periods",
+        note=("The end of a recession still in progress is its last month flagged 1 in USREC."
+              if recessions[-1].get("ongoing") else None))
+
+
 @router.get("/employment")
 async def employment(country: str = Query("US", description="ISO2 country code (FRED data is US-only)")):
     """GDP growth, unemployment, NFP, jobless claims, JOLTS, Sahm Rule, industrial production."""
@@ -657,7 +628,7 @@ async def employment(country: str = Query("US", description="ISO2 country code (
                 _put(prov, _macro_series_refs(indicator, ser[0], actuals_only=True),
                      f"kpis.{field}", f"history.{field}")
         return pv.attach(result, prov) if len(prov) > 1 else result
-    from ..services.macro_expansion_service import fetch_fred_series
+    from ..services.macro_expansion_service import fetch_fred_series, fetch_recession_dates
 
     series_ids = (
         "A191RL1Q225SBEA",  # Real GDP, q/q % change at a seasonally adjusted annual rate
@@ -674,7 +645,10 @@ async def employment(country: str = Query("US", description="ISO2 country code (
         "INDPRO",            # Industrial production index
         "TCU",               # Capacity utilization
     )
-    data = await fetch_fred_series(series_ids, start="2000-01-01")
+    data, recessions = await asyncio.gather(
+        fetch_fred_series(series_ids, start="2000-01-01"),
+        fetch_recession_dates(),
+    )
 
     nfp = data.get("PAYEMS", [])
     # NFP is level; compute MoM change
@@ -715,6 +689,7 @@ async def employment(country: str = Query("US", description="ISO2 country code (
             "avgHourlyEarnings": data.get("AHETPI", []),
             "laborParticipation": data.get("CIVPART", []),
         },
+        "recessionPeriods": recessions,
     }
     if not any(data.values()):
         return result
@@ -734,6 +709,8 @@ async def employment(country: str = Query("US", description="ISO2 country code (
     _put(prov, _fred_ref("PAYEMS", nfp_mom, units="thousands of persons",
                          transform="month-over-month change in the payroll level"),
          "kpis.nfpLatest", "history.nfp")
+    if recessions:
+        prov["recessionPeriods"] = _recession_ref(recessions)
     return pv.attach(result, prov)
 
 
@@ -790,11 +767,7 @@ async def housing(country: str = Query("US", description="ISO2 country code (FRE
         ("MSPUS", False, "history.medianSalesPrice"),
     ])
     if recessions:
-        prov["recessionPeriods"] = pv.fred(
-            "USREC", _FRED_META["USREC"][0], units="0/1 indicator", frequency="monthly",
-            transform="runs of months flagged 1 become {start, end} periods",
-            note=("The end of a recession still in progress is its last month flagged 1 in USREC."
-                  if recessions[-1].get("ongoing") else None))
+        prov["recessionPeriods"] = _recession_ref(recessions)
     return pv.attach(result, prov)
 
 
@@ -1144,16 +1117,10 @@ _PPP_PAIRS = [
 @cached("wb_ppp_factor")
 def _wb_ppp_factors() -> dict[str, dict]:
     """Latest PA.NUS.PPP per economy: {iso3: {"value", "year"}}."""
-    import wbgapi as wb
-    out: dict[str, dict] = {}
+    from ..services.bulk_data_service import by_country, load_worldbank
     this_year = date.today().year
-    df = wb.data.DataFrame("PA.NUS.PPP", [p[3] for p in _PPP_PAIRS],
-                           time=range(this_year - 6, this_year + 1))
-    for iso3, row in df.iterrows():
-        row = row.dropna()
-        if len(row):
-            out[str(iso3)] = {"value": float(row.iloc[-1]), "year": int(str(row.index[-1])[2:])}
-    return out
+    df = load_worldbank("ppp_factor", [p[3] for p in _PPP_PAIRS], this_year - 6, this_year)
+    return {iso3: {"value": years[max(years)], "year": max(years)} for iso3, years in by_country(df).items()}
 
 
 def _get_fx_ppp_sync() -> dict:

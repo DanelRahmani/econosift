@@ -1,6 +1,7 @@
 "use client";
-import { useRef, useState, useEffect, type HTMLAttributes, type ReactNode } from "react";
+import { Component, useRef, useState, useEffect, type ErrorInfo, type HTMLAttributes, type ReactNode } from "react";
 import { RadialBarChart, RadialBar, PolarAngleAxis, ResponsiveContainer } from "recharts";
+import { asOfLabel, isPending } from "@/lib/asOf";
 
 export function Card({
   children,
@@ -306,6 +307,69 @@ export function EmptyState({ title, description }: { title: string; description?
       {description && <p className="text-xs text-text-muted mt-1 max-w-xs">{description}</p>}
     </div>
   );
+}
+
+/**
+ * When a panel's data was stored ("Prices as of 14:45 ET"), or "Loading data…" while the
+ * backend's fetcher still has it queued (`status: "pending"`; apiQuery polls until it lands).
+ * Renders nothing when the response carries no usable time.
+ */
+export function DataAsOf({ data, label = "Data", className = "" }: { data: unknown; label?: string; className?: string }) {
+  if (isPending(data)) {
+    return (
+      <span role="status" className={`inline-flex items-center gap-1.5 text-xs text-warning ${className}`} data-testid="data-pending">
+        <span className="w-1.5 h-1.5 rounded-full bg-warning animate-pulse" />
+        Loading data… queued for the next fetch
+      </span>
+    );
+  }
+  const when = asOfLabel(data as Parameters<typeof asOfLabel>[0]);
+  if (!when) return null;
+  return (
+    <span className={`text-xs text-text-muted font-mono ${className}`} data-testid="data-as-of">
+      {label ? `${label} as of` : "as of"} {when}
+    </span>
+  );
+}
+
+/**
+ * Catches a render error inside one panel, so the rest of the page keeps working (Phase 69).
+ * Shows a compact card naming the panel, with a retry; `resetKey` (e.g. the ticker) clears the
+ * error when the panel's input changes. Page-level crashes are ErrorBoundary's job.
+ */
+export class PanelBoundary extends Component<
+  { name: string; resetKey?: unknown; children: ReactNode },
+  { error: Error | null; key: unknown }
+> {
+  state: { error: Error | null; key: unknown } = { error: null, key: this.props.resetKey };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  static getDerivedStateFromProps(props: { resetKey?: unknown }, state: { error: Error | null; key: unknown }) {
+    return props.resetKey !== state.key ? { error: null, key: props.resetKey } : null;
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error(`Panel "${this.props.name}" failed to render:`, error, info.componentStack);
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div role="alert" className="card border border-danger/30" data-testid="panel-error">
+        <p className="text-sm font-semibold text-text-primary">{this.props.name} failed to render</p>
+        <p className="text-xs text-text-muted mt-1 break-words">{this.state.error.message}</p>
+        <button
+          onClick={() => this.setState({ error: null })}
+          className="mt-3 px-3 py-1.5 rounded-lg text-xs font-medium border border-border text-text-secondary hover:text-text-primary hover:bg-surface-alt transition-colors"
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
 }
 
 export function ChartSkeleton({ height = "h-80" }: { height?: string }) {

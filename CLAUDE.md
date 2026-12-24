@@ -36,7 +36,7 @@ No paid APIs required. Optional free FRED API key & FINNHUB API key for richer U
 | Layer | Technology |
 |-------|-----------|
 | **Backend** | Python 3.12, FastAPI, uvicorn |
-| **Data** | yfinance ≥0.2.40, pandas, numpy, scipy, pandas-datareader, fredapi, wbgapi, imfp, ecbdata, dbnomics |
+| **Data** | yfinance ≥1.7.0, pandas, numpy, scipy, pandas-datareader, fredapi, wbgapi, ecbdata, dbnomics (versions pinned in `backend/constraints.txt`) |
 | **Quant** | arch (GARCH), pyarrow (parquet), pandas-ta, openpyxl, cachetools |
 | **Persistence** | SQLAlchemy ≥2.0, APScheduler ≥3.10, SQLite (WAL mode) |
 | **Frontend** | Next.js 14 (App Router), React 18, TypeScript, Tailwind CSS, Recharts |
@@ -72,14 +72,19 @@ Key architecture notes:
 - 🟡/🔴 endpoints in `risk.py` and `options.py` are intentionally uncached (compute-on-demand)
 - Policy rates: `sources/source_bis.py` `get_policy_rates_bulk()` (BIS WS_CBPOL, one bulk CSV, hourly in-process memo) feeds the Policy Tracker, Central Banks tab and FX carry; FRED/OECD proxies are only a labelled fallback (`rateSource` / `rateType` on every row).
 - Shared UI primitives in `frontend/components/ui.tsx`: `Card`, `KpiTile` / `KpiStrip` / `ControlBar` (use these for new KPI strips; Mergers, Insider, Corporate already do), `ScrollableTabBar`, `TabButton`, `ToggleChip`, `EmptyState`, `SemiGauge`. Colours are theme tokens only (`theme-tokens.spec.ts` enforces it).
-- Middleware: `middleware.py` (DeduplicationMiddleware stub)
+- Middleware: `middleware.py` (SameOriginWritesMiddleware: refuses non-GET requests from other sites)
 - Database: `database.py` (SQLAlchemy engine, SessionLocal), `db_models.py` (DailyPrice, DailyQuote, DailyMacro, DailyFX, CacheEntry, JobExecution)
 
 ---
 
 ### Working agreements (carry these forward)
 
-- **Per-phase Docker gate:** after coding a phase, run `pytest` + `tsc`, then do a
+- **Tests (owner decision 2026-12-22):** run them once, when finishing a build, not while working. The backend
+  suite is about 90 cases on purpose: money math against known values, saved data, strategy isolation, and the
+  fetcher/cache core. Add a test only for something that would lose data or show a wrong number.
+- **Pages never wait on a source:** read the store, queue what is missing with the fetcher, and call
+  `cache.mark_incomplete()`. World Bank and IMF series go through `bulk_data_service.load_*`.
+- **Docker gate, when finishing a build:** run `pytest` + `tsc`, then do a
   **Docker rebuild + recreate** (`docker compose build backend frontend &&
   docker compose up -d --force-recreate`) and run live checks (curl the new
   endpoints + page HTTP 200) before moving on. As of Phase 4 **Claude runs the
@@ -99,7 +104,7 @@ Key architecture notes:
   palette, Trade exports chart, Risk arrow keys) while passing against local Docker; backend tests
   and typecheck are the reliable CI signals until that is fixed.
 - **Desktop safety:** never start the desktop backend from the repo root (its CWD fallback opens
-  the live Docker `./data/axiomfinance.db`). Do not install over the owner's EconoSift desktop
+  the live Docker `./data/econosift.db`). Do not install over the owner's EconoSift desktop
   install (`%APPDATA%\AxiomFinance`); verify a build with the frozen exe and a scratch
   `ECONOSIFT_DATA_DIR`. Never trigger `build-desktop.yml` (gated release flow via `PRODUCTION`).
 - **Git LFS:** pushes need the repo-local `lfs.https://github.com/DanelRahmani/econosift.git/info/lfs.locksverify false`

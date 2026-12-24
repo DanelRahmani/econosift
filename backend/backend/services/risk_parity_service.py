@@ -12,7 +12,6 @@ from typing import Optional
 
 import numpy as np
 import pandas as pd
-from scipy.optimize import minimize
 
 from .. import provenance as pv
 from . import yfinance_service as yfs
@@ -66,6 +65,7 @@ def _inv_vol_w(vols: np.ndarray) -> np.ndarray:
 
 def _erc_optimize(vols: np.ndarray, cov: np.ndarray) -> np.ndarray:
     """SLSQP minimisation of Σ_i Σ_j (RC_i - RC_j)^2 s.t. Σw=1, w≥0."""
+    from scipy.optimize import minimize
     n = len(vols)
     w0 = _inv_vol_w(vols)   # warm-start from inverse-vol
 

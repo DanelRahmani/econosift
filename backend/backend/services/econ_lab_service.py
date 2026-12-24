@@ -6,7 +6,6 @@ from datetime import date
 
 import numpy as np
 import pandas as pd
-from scipy import stats
 
 from .. import provenance as pv
 from ..cache import async_cached
@@ -58,6 +57,7 @@ def _pooled_ols(y: np.ndarray, X: np.ndarray, names: list[str]) -> dict:
     X : (n, k) independent variables (no constant — prepended internally)
     names : list of k independent-variable labels
     """
+    from scipy import stats
     n = len(y)
     X_const = np.column_stack([np.ones(n), X])
     k = X_const.shape[1]

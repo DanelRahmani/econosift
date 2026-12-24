@@ -16,14 +16,15 @@ import yfinance as yf
 
 from .. import provenance as pv
 from . import yfinance_service as yfs
+from .cb_meetings import load_bundled
 from ..cache import cached
 
 _MARKET_COL = "^GSPC"
 _GAP_BEFORE_EVENT = 10   # trading days between end of estimation window and event
 _MIN_EST_OBS = 30        # minimum estimation-window observations to fit alpha/beta
 
-# Scheduled FOMC decision (second) days, 2015-01 through the most recent past
-# meeting. Source: Federal Reserve Board public meeting calendar —
+# Scheduled FOMC decision (second) days, 2015-01 through 2025-12; later ones come
+# from reference/cb_meetings.json below. Source: Federal Reserve Board public meeting calendar —
 # https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
 # This is a fixed reference calendar (like a holiday list), not fabricated
 # market data.
@@ -51,6 +52,8 @@ FOMC_DECISION_DATES: list[str] = [
     "2025-01-29", "2025-03-19", "2025-05-07", "2025-06-18", "2025-07-30",
     "2025-09-17", "2025-10-29", "2025-12-10",
 ]
+FOMC_DECISION_DATES += sorted(r["date"] for r in load_bundled()
+                              if r["bank"] == "Fed" and r["date"] > FOMC_DECISION_DATES[-1])
 
 
 # ---------------------------------------------------------------------------

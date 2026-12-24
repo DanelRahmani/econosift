@@ -8,6 +8,9 @@
 # VS C++ Build Tools, Node. See desktop/README.md.
 #
 # Usage:  powershell -ExecutionPolicy Bypass -File desktop\build-windows.ps1
+#         add -TestCopy for desktop\test-copy\econosift.exe: no installer, own data folder and
+#         port 8010, so it never touches the installed app.
+param([switch]$TestCopy)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot          # repo root
@@ -42,9 +45,27 @@ if (Test-Path $targetBin) {
 Write-Host "==> [3/3] tauri build (frontend + Rust + NSIS)..." -ForegroundColor Cyan
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 Push-Location $desktop
-npm run build
+if ($TestCopy) {
+    $env:ECONOSIFT_TEST_COPY = "1"
+    $env:NEXT_PUBLIC_API_URL = "http://127.0.0.1:8010"
+    try { npx tauri build --no-bundle --config src-tauri/tauri.test.json }
+    finally { Remove-Item Env:ECONOSIFT_TEST_COPY, Env:NEXT_PUBLIC_API_URL }
+} else {
+    npm run build
+}
 if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
 Pop-Location
+
+if ($TestCopy) {
+    $out = Join-Path $desktop "test-copy"
+    New-Item -ItemType Directory -Force $out | Out-Null
+    if (Test-Path "$out\binaries") { Remove-Item "$out\binaries" -Recurse -Force }   # keeps $out\data
+    Copy-Item (Join-Path $desktop "src-tauri\target\release\econosift.exe") $out -Force
+    New-Item -ItemType Directory -Force "$out\binaries" | Out-Null
+    Copy-Item $stage "$out\binaries\econosift-backend" -Recurse -Force
+    Write-Host "`nDONE. Test copy: $out\econosift.exe" -ForegroundColor Green
+    return
+}
 
 # Newest installer: older bundles (e.g. "Axiom Finance_*") stay in the folder.
 $installer = Get-ChildItem (Join-Path $desktop "src-tauri\target\release\bundle\nsis\*-setup.exe") |

@@ -1,17 +1,18 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { apiQuery } from "@/lib/queries";
 import {
   LineChart, Line, AreaChart, Area,
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from "recharts";
-import { api } from "@/lib/api";
-import type { CentralBanksData, CbCurrent } from "@/lib/types";
+import type { CbCurrent } from "@/lib/types";
 import { chartPalette, chartTooltipStyle } from "@/components/ui";
 import { useTheme } from "@/components/ThemeProvider";
 import { useSourceScope } from "@/components/provenance/SourceScope";
 import { provOf } from "@/lib/provenance";
 import { legendProv } from "./legendProv";
-import { useRefreshNonce } from "@/lib/refresh";
+import { capPoints } from "@/lib/series";
 
 const CB_COLORS: Record<string, string> = {
   Fed: "#3b82f6",
@@ -47,19 +48,9 @@ export function CentralBanksTab() {
   const pal = chartPalette(theme);
   const tooltipStyle = chartTooltipStyle(theme);
 
-  const [data, setData] = useState<CentralBanksData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+  const { data = null, isLoading: loading, isError: error } = useQuery(apiQuery("macroCentralBanks"));
   const [timeSpan, setTimeSpan] = useState<number>(120); // default 10Y
   const scope = useSourceScope(provOf(data));
-
-  const refreshNonce = useRefreshNonce(); // re-fetch on the Navbar's Refresh (P1-20)
-  useEffect(() => {
-    api.macroCentralBanks()
-      .then(setData)
-      .catch(() => setError(true))
-      .finally(() => setLoading(false));
-  }, [refreshNonce]);
 
   if (loading) {
     return (
@@ -156,7 +147,7 @@ export function CentralBanksTab() {
           </div>
         </div>
         <ResponsiveContainer width="100%" height={320}>
-          <LineChart data={chartData} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
+          <LineChart data={capPoints(chartData)} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
             <CartesianGrid strokeDasharray="3 3" stroke={pal.grid} />
             <XAxis dataKey="date" tick={{ fill: pal.axis, fontSize: 10 }}
                    tickFormatter={tickFmt}
@@ -182,7 +173,7 @@ export function CentralBanksTab() {
         <div className="card p-4" data-prov="balance_sheet" data-prov-ctx="US Federal Reserve balance sheet">
           <h3 className="text-sm font-medium text-text-secondary mb-4">US Federal Reserve Balance Sheet (Total Assets, $T)</h3>
           <ResponsiveContainer width="100%" height={200}>
-            <AreaChart data={data.balance_sheet.filter((_, i) => i % 4 === 0)}
+            <AreaChart data={capPoints(data.balance_sheet.filter((_, i) => i % 4 === 0))}
                        margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
               <CartesianGrid strokeDasharray="3 3" stroke={pal.grid} />
               <XAxis dataKey="date" tick={{ fill: pal.axis, fontSize: 10 }}

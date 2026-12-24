@@ -1,9 +1,11 @@
 "use client";
 
 // cache-bust: 2026-06-28 api-keys-admin
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { apiQuery } from "@/lib/queries";
 import { api } from "@/lib/api";
-import type { HealthResponse, PrefetchStatus, BulkDatasetStatus, ConfigResponse } from "@/lib/types";
+import type { HealthResponse, PrefetchStatus, BulkDatasetStatus, ConfigResponse, StoreStatus } from "@/lib/types";
 import { Card, Skeleton } from "@/components/ui";
 import { RecentFailures } from "@/components/admin/RecentFailures";
 import { useTheme, DEFAULT_COLORS, type ThemeColors } from "@/components/ThemeProvider";
@@ -16,29 +18,22 @@ function fmtUptime(sec: number): string {
 }
 
 export default function AdminPage() {
-  const [data, setData] = useState<HealthResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [pf, setPf] = useState<PrefetchStatus | null>(null);
+  const healthQ = useQuery({ ...apiQuery("health"), refetchInterval: 15_000 });
+  const data: HealthResponse | null = healthQ.data ?? null;
+  const loading = healthQ.isFetching;
+  const load = () => void healthQ.refetch();
+  const [pfStart, setPfStart] = useState<PrefetchStatus | null>(null);
   const [pfRunning, setPfRunning] = useState(false);
-
-  async function load() {
-    setLoading(true);
-    try {
-      setData(await api.health());
-    } catch {
-      setData(null);
-    } finally {
-      setLoading(false);
-    }
-  }
 
   const [clearing, setClearing] = useState(false);
 
+  const pfStartedAt = useRef(0);
   const startPrefetch = useCallback(async () => {
+    pfStartedAt.current = Date.now();
     setPfRunning(true);
     try {
       const res = await api.prefetchStart();
-      setPf(res.progress);
+      setPfStart(res.progress);
     } catch (e) {
       setPfRunning(false);
     }
@@ -58,23 +53,14 @@ export default function AdminPage() {
   }, [startPrefetch]);
 
   // Poll prefetch status while running
+  const pfQ = useQuery({ ...apiQuery("prefetchStatus"), enabled: pfRunning, refetchInterval: 2000 });
+  const pf: PrefetchStatus | null = (pfQ.dataUpdatedAt >= pfStartedAt.current && pfQ.data) || pfStart;
   useEffect(() => {
-    if (!pfRunning) return;
-    const id = setInterval(async () => {
-      try {
-        const s = await api.prefetchStatus();
-        setPf(s);
-        if (!s.running) setPfRunning(false);
-      } catch { setPfRunning(false); }
-    }, 2000);
-    return () => clearInterval(id);
-  }, [pfRunning]);
-
-  useEffect(() => {
-    load();
-    const id = setInterval(load, 15000);
-    return () => clearInterval(id);
-  }, []);
+    // Only a status fetched after this run started can end it (the cache may hold the last run's).
+    const failed = pfQ.isError && pfQ.errorUpdatedAt >= pfStartedAt.current;
+    const done = pfQ.dataUpdatedAt >= pfStartedAt.current && pfQ.data && !pfQ.data.running;
+    if (failed || done) setPfRunning(false);
+  }, [pfQ.isError, pfQ.errorUpdatedAt, pfQ.data, pfQ.dataUpdatedAt]);
 
   const pct = pf && pf.total ? Math.round((pf.done / pf.total) * 100) : 0;
 
@@ -171,6 +157,7 @@ export default function AdminPage() {
 
           {/* API Keys */}
           <ApiKeysSection />
+          <StrategyUploadsSection />
 
           {/* Appearance / custom theme */}
           <AppearanceSection />
@@ -214,10 +201,10 @@ export default function AdminPage() {
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
                 <DbStat label="Cache Entries" value={data.database.cache_entries?.toLocaleString() ?? "—"} />
                 <DbStat label="Cache Size" value={data.database.cache_size_kb != null ? `${(data.database.cache_size_kb >= 1024 ? (data.database.cache_size_kb / 1024).toFixed(1) + " MB" : data.database.cache_size_kb + " KB")}` : "—"} />
-                <DbStat label="Price Rows" value={data.database.daily_price?.toLocaleString() ?? "—"} />
-                <DbStat label="Quote Rows" value={data.database.daily_quote?.toLocaleString() ?? "—"} />
-                <DbStat label="Macro Rows" value={data.database.daily_macro?.toLocaleString() ?? "—"} />
-                <DbStat label="FX Rows" value={data.database.daily_fx?.toLocaleString() ?? "—"} />
+                <DbStat label="Price Rows" value={data.database.price_daily?.toLocaleString() ?? "—"} />
+                <DbStat label="Quote Rows" value={data.database.quote_latest?.toLocaleString() ?? "—"} />
+                <DbStat label="Macro Rows" value={data.database.macro_series?.toLocaleString() ?? "—"} />
+                <DbStat label="FX Rows" value={data.database.fx_daily?.toLocaleString() ?? "—"} />
                 <DbStat label="Job Executions" value={data.database.job_execution?.toLocaleString() ?? "—"} />
               </div>
             </Card>
@@ -225,6 +212,8 @@ export default function AdminPage() {
           {data.database?.error && (
             <Card><div className="text-red-500 text-sm">DB Error: {data.database.error}</div></Card>
           )}
+
+          {data.store && <StoreSection store={data.store} />}
 
           {/* Bulk Data Status */}
           <BulkDataSection />
@@ -246,6 +235,80 @@ function Stat({ label, value, tone }: { label: string; value: string; tone?: "po
       <div className="text-xs text-text-muted mb-1">{label}</div>
       <div className={`text-lg font-mono ${tone === "pos" ? "text-success" : tone === "neg" ? "text-danger" : "text-text-primary"}`}>{value}</div>
     </Card>
+  );
+}
+
+function StoreSection({ store }: { store: StoreStatus }) {
+  if (store.error) {
+    return <Card><div className="text-danger text-sm">Data store error: {store.error}</div></Card>;
+  }
+  const errors = store.queue?.errors ?? [];
+  return (
+    <Card>
+      <h2 className="text-sm font-semibold mb-4 text-text-secondary">Data Store</h2>
+      <div className="mb-4">
+        <Progress label="Price history backfill" done={store.backfill?.done ?? 0}
+                  total={store.backfill?.total ?? 0} unit="symbols" />
+        <p className="text-xs text-text-muted mt-1">
+          {store.running ? (store.current ? `Fetching ${store.current}` : "Fetcher idle") : "Fetcher not running"}
+          {store.universeAt ? ` · index rosters as of ${store.universeAt.slice(0, 16).replace("T", " ")} UTC` : ""}
+        </p>
+      </div>
+      {store.sec && !store.sec.identity && (
+        <p className="text-xs text-danger mb-4">
+          SEC fundamentals are off: set EDGAR_IDENTITY (your name and contact email) so SEC accepts the requests.
+        </p>
+      )}
+      {store.sec?.identity && (
+        <div className="mb-4">
+          <Progress label="SEC fundamentals backfill" done={store.sec.facts?.done ?? 0}
+                    total={store.sec.facts?.total ?? 0} unit="companies" />
+          <p className="text-xs text-text-muted mt-1">
+            {store.sec.ciks.toLocaleString()} symbols mapped to a CIK
+            {store.sec.ciksAt ? ` · as of ${store.sec.ciksAt.slice(0, 16).replace("T", " ")} UTC` : ""}
+            {store.sec.facts?.lastAt ? ` · last filing stored ${store.sec.facts.lastAt.slice(0, 16).replace("T", " ")} UTC` : ""}
+            {store.sec.framesAt ? ` · new-filing check ${store.sec.framesAt.slice(0, 16).replace("T", " ")} UTC` : ""}
+          </p>
+        </div>
+      )}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+        <DbStat label="Queued" value={store.queue?.pending?.toLocaleString() ?? "—"} />
+        <DbStat label="Failed" value={store.queue?.failed?.toLocaleString() ?? "—"} />
+        {(store.sources ?? []).filter((s) => s.source !== "constituents" && !s.source.startsWith("sec_")).map((s) => (
+          <DbStat key={s.source} label={`${s.source} requests today`} value={s.requestsToday?.toLocaleString() ?? "—"} />
+        ))}
+      </div>
+      {(store.sources ?? []).some((s) => s.openUntil) && (
+        <p className="text-xs text-danger mb-2">
+          Circuit open: {(store.sources ?? []).filter((s) => s.openUntil).map((s) => `${s.source} until ${s.openUntil}`).join(", ")}
+        </p>
+      )}
+      {errors.length > 0 && (
+        <div className="text-xs">
+          <div className="text-text-muted mb-1">Failed tasks (retried when re-queued)</div>
+          <ul className="space-y-0.5 font-mono">
+            {errors.map((e) => (
+              <li key={`${e.kind}:${e.key}`} className="text-danger break-words">{e.kind} {e.key}: {e.error}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function Progress({ label, done, total, unit }: { label: string; done: number; total: number; unit: string }) {
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  return (
+    <>
+      <div className="flex justify-between text-xs text-text-muted mb-1">
+        <span>{label}</span>
+        <span className="font-mono">{done.toLocaleString()} / {total.toLocaleString()} {unit} ({pct}%)</span>
+      </div>
+      <div className="h-2 rounded-full bg-surface-alt overflow-hidden">
+        <div className="h-full bg-accent transition-all" style={{ width: `${pct}%` }} />
+      </div>
+    </>
   );
 }
 
@@ -377,18 +440,76 @@ function AppearanceSection() {
   );
 }
 
+// Phase 70: uploading a strategy runs its code on this machine, so it is off until turned on here.
+function StrategyUploadsSection() {
+  const qc = useQueryClient();
+  const { data } = useQuery(apiQuery("strategyUploads"));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function toggle() {
+    if (!data) return;
+    if (!data.enabled && !window.confirm(
+      "Turn on strategy uploads? An uploaded .py file runs as code on this machine. Only allow files you wrote or have read.")) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      qc.setQueryData(apiQuery("strategyUploads").queryKey, await api.setStrategyUploads(!data.enabled));
+      qc.invalidateQueries({ queryKey: ["strategies"] });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "could not change the setting");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const sb = data?.sandbox;
+  return (
+    <Card>
+      <div className="flex items-center justify-between mb-2">
+        <h2 className="text-sm font-semibold text-text-secondary">Strategy uploads</h2>
+        <button
+          onClick={toggle}
+          disabled={!data || busy || (sb != null && !sb.supported)}
+          className={`text-xs px-3 py-1 rounded border ${data?.enabled ? "border-danger text-danger" : "border-border"} disabled:opacity-50`}
+        >
+          {data?.enabled ? "On: turn off" : "Off: turn on"}
+        </button>
+      </div>
+      <p className="text-xs text-text-secondary">
+        Lets the Research → Strategy Lab tab upload <code>.py</code> strategies. They run as code on this machine, in a
+        short-lived process with no API keys.
+      </p>
+      {sb && (
+        <ul className="text-xs text-text-muted mt-2 space-y-0.5">
+          {sb.supported ? (
+            <>
+              <li>Network: {sb.network}</li>
+              <li>Files: {sb.filesystem}</li>
+              <li>Memory: {sb.memory}; time limit {sb.timeout}</li>
+            </>
+          ) : (
+            <li>{sb.note}</li>
+          )}
+        </ul>
+      )}
+      {error && <div className="text-xs text-danger mt-2">{error}</div>}
+    </Card>
+  );
+}
+
 function ApiKeysSection() {
-  const [config, setConfig] = useState<ConfigResponse | null>(null);
+  const qc = useQueryClient();
+  const { data: config = null } = useQuery(apiQuery("config"));
+  const setConfig = (c: ConfigResponse) => qc.setQueryData(apiQuery("config").queryKey, c);
   const [editing, setEditing] = useState<"fred" | "finnhub" | "gemini" | null>(null);
   const [inputValue, setInputValue] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [restartBanner, setRestartBanner] = useState(false);
-
-  useEffect(() => {
-    api.config().then(setConfig).catch(() => setConfig(null));
-  }, []);
 
   const startEdit = (key: "fred" | "finnhub" | "gemini") => {
     setEditing(key);
@@ -598,31 +719,20 @@ function ApiKeysSection() {
 }
 
 function BulkDataSection() {
-  const [bulk, setBulk] = useState<Record<string, BulkDatasetStatus> | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-
-  const load = useCallback(async () => {
-    try {
-      const r = await api.bulkDataStatus();
-      setBulk(r.datasets);
-      return r.running;
-    } catch { setBulk(null); return false; }
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
-
+  const refreshStarted = useRef(0);
   // Poll while a download is running, so a slow/failed source is reflected
   // instead of the button flipping back to "Refresh" after a single check.
+  const bulkQ = useQuery({ ...apiQuery("bulkDataStatus"), refetchInterval: refreshing ? 2000 : false });
+  const bulk: Record<string, BulkDatasetStatus> | null = bulkQ.data?.datasets ?? null;
   useEffect(() => {
-    if (!refreshing) return;
-    const id = setInterval(async () => {
-      const running = await load();
-      if (!running) setRefreshing(false);
-    }, 2000);
-    return () => clearInterval(id);
-  }, [refreshing, load]);
+    if (refreshing && bulkQ.data && !bulkQ.data.running && bulkQ.dataUpdatedAt > refreshStarted.current) {
+      setRefreshing(false);
+    }
+  }, [refreshing, bulkQ.data, bulkQ.dataUpdatedAt]);
 
   const doRefresh = async () => {
+    refreshStarted.current = Date.now();
     setRefreshing(true);
     try {
       await api.bulkDataRefresh();

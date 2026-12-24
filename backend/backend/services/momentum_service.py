@@ -34,10 +34,11 @@ log = logging.getLogger(__name__)
 
 _SIGNAL_OFFSETS: dict[str, tuple[int, int]] = {
     # (numerator_offset, denominator_offset)  — both negative iloc from end
-    "1m":    (-1,  -21),
-    "3m":    (-1,  -63),
-    "6m":    (-1,  -126),
-    "12m1m": (-21, -252),
+    # The last close is iloc -1, so the close n sessions earlier is iloc -(n + 1).
+    "1m":    (-1,  -22),
+    "3m":    (-1,  -64),
+    "6m":    (-1,  -127),
+    "12m1m": (-22, -253),
 }
 
 # Minimum history rows needed for each signal

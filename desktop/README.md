@@ -28,7 +28,7 @@ econosift (Tauri/Rust; `.exe` on Windows)
 ## Prerequisites (one-time)
 
 - **Python venv** at `backend/.venv` with deps installed:
-  `pip install -r backend/requirements.txt -r backend/requirements-build.txt`
+  `pip install -r backend/requirements.txt -r backend/requirements-build.txt -c backend/constraints.txt`
 - **Rust** (stable)
 - **Windows:** VS 2022 C++ Build Tools with the "Desktop development with C++" workload.
 - **Linux:** Tauri's Linux build dependencies, including WebKitGTK 4.1, GTK,
@@ -41,6 +41,8 @@ econosift (Tauri/Rust; `.exe` on Windows)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File desktop\build-windows.ps1
+# or a separate test copy (desktop\test-copy, own data folder, port 8010):
+powershell -ExecutionPolicy Bypass -File desktop\build-windows.ps1 -TestCopy
 ```
 
 On Windows, produces `desktop/src-tauri/target/release/bundle/nsis/EconoSift_<ver>_x64-setup.exe`.
@@ -56,7 +58,7 @@ from `src-tauri/target/release/binaries/`, which `tauri build` does not refresh 
 that copy with the freshly staged backend; if you stage by hand, delete `target/release/binaries/` first, or a
 stale backend that ignores `ECONOSIFT_DATA_DIR` will write its database into the working directory. Never start
 the desktop backend from the repo root: its working-directory fallback would open the Docker stack's
-`./data/axiomfinance.db`.
+`./data/econosift.db`.
 
 ## Notes
 

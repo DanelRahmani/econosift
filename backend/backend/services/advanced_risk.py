@@ -7,7 +7,6 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from scipy.special import gamma as gamma_fn
 
 from .metrics import _clean, log_returns, TRADING_DAYS
 
@@ -237,6 +236,7 @@ def _expected_rs(n: int) -> float:
     series returns ~0.63 rather than 0.5 — so the estimate is de-biased against
     this expectation. Peters' large-n form avoids the gamma overflow above 340.
     """
+    from scipy.special import gamma as gamma_fn
     s = sum(math.sqrt((n - i) / i) for i in range(1, n))
     if n <= 340:
         return (gamma_fn((n - 1) / 2.0) / (math.sqrt(math.pi) * gamma_fn(n / 2.0))) * s

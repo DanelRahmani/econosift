@@ -1,25 +1,36 @@
 """Custom ASGI middleware for EconoSift."""
 from __future__ import annotations
 
-import logging
+from urllib.parse import urlsplit
 
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse
 
-logger = logging.getLogger(__name__)
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
-class DeduplicationMiddleware(BaseHTTPMiddleware):
-    """
-    Stub for request deduplication — passes all requests through unchanged.
+class SameOriginWritesMiddleware:
+    """Refuse a state-changing request sent by a page on another site (CSRF).
 
-    A full implementation that collapses identical in-flight GET requests into
-    a single backend call is architecturally complex with streaming ASGI
-    responses (the response body can only be consumed once). This stub keeps
-    the middleware slot in the stack so the deduplication logic can be wired
-    in transparently later without touching main.py or any router.
+    CORS only hides the reply; without this any website open in the browser
+    could clear the cache or start downloads. Requests with no Origin (curl,
+    tests) and pages on localhost at any port (an SSH tunnel) pass.
     """
 
-    async def dispatch(self, request: Request, call_next) -> Response:
-        return await call_next(request)
+    def __init__(self, app, allowed_origins):
+        self.app = app
+        self.allowed = frozenset(allowed_origins)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] not in _SAFE_METHODS:
+            origin = dict(scope["headers"]).get(b"origin", b"").decode("latin-1")
+            if origin and origin not in self.allowed and not _is_local(origin):
+                await JSONResponse({"detail": f"requests from {origin} are not allowed"}, 403)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def _is_local(origin: str) -> bool:
+    try:
+        return urlsplit(origin).hostname in ("localhost", "127.0.0.1")
+    except ValueError:
+        return False

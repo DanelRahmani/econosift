@@ -1,6 +1,7 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
-import { api } from "@/lib/api";
+import { useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { apiQuery } from "@/lib/queries";
 import type { RecessionProbabilityData } from "@/lib/types";
 import { PageSkeleton, Card, chartPalette } from "@/components/ui";
 import { CHART_COLORS } from "@/lib/format";
@@ -19,7 +20,7 @@ import {
   ReferenceLine,
   ReferenceArea,
 } from "recharts";
-import { useRefreshNonce } from "@/lib/refresh";
+import { capPoints } from "@/lib/series";
 
 function fmtNum(v: number | null | undefined, decimals = 1, suffix = ""): string {
   return v != null ? `${v.toFixed(decimals)}${suffix}` : "—";
@@ -35,20 +36,15 @@ function RecessionKpi({ label, value, color, prov }: { label: string; value: str
 }
 
 export function RecessionProbability() {
-  const [data, setData] = useState<RecessionProbabilityData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const recQ = useQuery(apiQuery("macroRecessionProbability"));
+  const data = useMemo<RecessionProbabilityData | null>(
+    () => (recQ.isError ? {} : recQ.data ?? null),
+    [recQ.isError, recQ.data],
+  );
+  const loading = recQ.isLoading;
   const scope = useSourceScope(provOf(data));
   // Use dark as default since chartPalette dark values work reasonably in both themes
   const pal = chartPalette("dark");
-
-  const refreshNonce = useRefreshNonce(); // re-fetch on the Navbar's Refresh (P1-20)
-  useEffect(() => {
-    api
-      .macroRecessionProbability()
-      .then(setData)
-      .catch(() => setData({}))
-      .finally(() => setLoading(false));
-  }, [refreshNonce]);
 
   const kpis = data?.kpis;
   const recessions = data?.recessions ?? [];
@@ -106,6 +102,10 @@ export function RecessionProbability() {
     kpis.prob12m != null ? (kpis.prob12m > 30 ? "text-danger" : kpis.prob12m > 15 ? "text-warning" : "text-success") : undefined;
   const sahmTriggered = kpis.sahm != null && kpis.sahm >= 0.5;
 
+  // Thinning must keep the dates the recession shading is pinned to (category x-axis).
+  const recessionEdges = new Set(recessions.flatMap((r) => [r.start, r.end]));
+  const keepEdge = (p: { date: string }) => recessionEdges.has(p.date);
+
   function RecessionAreas() {
     return (
       <>
@@ -155,7 +155,7 @@ export function RecessionProbability() {
           </p>
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={probChart}>
+              <LineChart data={capPoints(probChart, undefined, keepEdge)}>
                 <CartesianGrid strokeDasharray="3 3" stroke={pal.grid} />
                 <XAxis dataKey="date" fontSize={10} minTickGap={40} />
                 <YAxis domain={[0, 100]} width={36} fontSize={10} tickFormatter={(v) => `${v}%`} />
@@ -190,7 +190,7 @@ export function RecessionProbability() {
           <h3 className="font-semibold text-sm mb-2">10y–3m Treasury Spread (Monthly Mean)</h3>
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={spreadChart}>
+              <LineChart data={capPoints(spreadChart, undefined, keepEdge)}>
                 <CartesianGrid strokeDasharray="3 3" stroke={pal.grid} />
                 <XAxis dataKey="date" fontSize={10} minTickGap={40} />
                 <YAxis domain={["auto", "auto"]} width={40} fontSize={10} tickFormatter={(v) => `${v}%`} />

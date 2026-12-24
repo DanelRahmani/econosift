@@ -25,4 +25,5 @@ def test_database_url_is_pinned_to_a_throwaway_file():
 
 
 def test_engine_uses_the_pinned_url():
-    assert str(database.engine.url) == database.DATABASE_URL
+    # .database, not str(url): SQLAlchemy percent-encodes a Windows drive colon.
+    assert database.engine.url.database == database.DATABASE_URL.replace("sqlite:///", "", 1)

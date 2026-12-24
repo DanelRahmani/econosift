@@ -40,6 +40,8 @@ import type {
   NetLiquidityData, RecessionProbabilityData, EarningsQualityData, EventStudyData, FactorRegimeData,
   CreditConditionsData, OilShocksData, TreasuryNoiseData,
   BacktestResponse, BacktestSignalDef, BacktestRequestBody,
+  StrategyList, StrategyInfo, StrategyRunBody, WalkForwardBody, StrategyResult, SandboxCapabilities,
+
   RiskDialData, RiskDialBacktest,
   CurrencyCrisisData, BankingStabilityData, InequalityData,
   BusinessData, ShortInterestData, MAData,
@@ -54,8 +56,12 @@ import { noteResponse, STALE_HEADER } from "./staleData";
 import { REFRESH_HEADER, requestDone, requestStarted } from "./refresh";
 
 // Relative by default (Docker/web hit /api via nginx); the Tauri desktop build
-// sets NEXT_PUBLIC_API_URL=http://localhost:8000 in .env.production.
+// sets NEXT_PUBLIC_API_URL=http://127.0.0.1:8000 in .env.production.
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
+
+// A GET that hasn't answered in 25 s is treated as failed, so a panel shows an
+// error instead of a spinner that waits on a stuck request forever.
+const GET_TIMEOUT_MS = 25_000;
 
 async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   const refreshing = requestStarted();
@@ -69,11 +75,29 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
 }
 
 async function getJson(path: string, refreshing: boolean, signal?: AbortSignal): Promise<unknown> {
-  const res = await fetch(`${API_BASE}/api${path}`, {
-    cache: "no-store",
-    signal,
-    headers: refreshing ? { [REFRESH_HEADER]: "1" } : undefined,
-  });
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, GET_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  signal?.addEventListener("abort", onAbort);
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/api${path}`, {
+      cache: "no-store",
+      signal: controller.signal,
+      headers: refreshing ? { [REFRESH_HEADER]: "1" } : undefined,
+    });
+  } catch (err) {
+    if (timedOut) throw new Error(`API ${path} timed out after ${GET_TIMEOUT_MS / 1000} s`);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
   if (!res.ok) {
     // Surface the server's reason (FastAPI `detail`) so a page can say *why*
     // data is missing instead of a bare status code.
@@ -85,30 +109,20 @@ async function getJson(path: string, refreshing: boolean, signal?: AbortSignal):
   return data;
 }
 
-async function post<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${API_BASE}/api${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    throw new Error(`API ${path} failed: ${res.status}`);
-  }
-  return res.json() as Promise<T>;
-}
+const post = <T>(path: string, body: unknown) => send<T>("POST", path, body);
+const put = <T>(path: string, body: unknown) => send<T>("PUT", path, body);
 
-async function put<T>(path: string, body: unknown): Promise<T> {
+// Writes show the server's own reason (a strategy's traceback, a refused upload).
+async function send<T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> {
   const res = await fetch(`${API_BASE}/api${path}`, {
-    method: "PUT",
+    method,
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: body === undefined ? undefined : JSON.stringify(body),
     cache: "no-store",
   });
   if (!res.ok) {
-    const detail = await res.json().catch(() => ({}));
-    const msg = (detail as Record<string, unknown>)?.detail || `${path} failed: ${res.status}`;
-    throw new Error(String(msg));
+    const detail = await res.json().then((b) => b?.detail).catch(() => null);
+    throw new Error(typeof detail === "string" ? detail : `API ${path} failed: ${res.status}`);
   }
   return res.json() as Promise<T>;
 }
@@ -578,6 +592,16 @@ export const api = {
   researchFactorRegime: () => get<FactorRegimeData>("/research/factor-regime"),
   backtestSignals: () => get<{ signals: BacktestSignalDef[] }>("/research/backtest/signals"),
   runBacktest: (body: BacktestRequestBody) => post<BacktestResponse>("/research/backtest", body),
+  strategies: () => get<StrategyList>("/research/strategies"),
+  strategySource: (id: string) =>
+    get<{ id: string; name: string; sha256: string; source: string }>(`/research/strategies/${encodeURIComponent(id)}/source`),
+  uploadStrategy: (name: string, source: string) => send<StrategyInfo>("POST", "/research/strategies", { name, source }),
+  deleteStrategy: (id: string) => send<{ deleted: string }>("DELETE", `/research/strategies/${encodeURIComponent(id)}`),
+  runStrategy: (body: StrategyRunBody) => send<StrategyResult>("POST", "/research/strategies/run", body),
+  walkForward: (body: WalkForwardBody) => send<StrategyResult>("POST", "/research/strategies/walkforward", body),
+  strategyUploads: () => get<{ enabled: boolean; sandbox: SandboxCapabilities }>("/admin/strategy-uploads"),
+  setStrategyUploads: (enabled: boolean) =>
+    send<{ enabled: boolean; sandbox: SandboxCapabilities }>("PUT", "/admin/strategy-uploads", { enabled }),
   scenarioHistorical: () => get<any>("/scenario/historical"),
   scenarioStress: (holdings: Holding[]) => post<any>("/scenario/historical/stress", { holdings }),
   scenarioCustom: (holdings: Holding[], shocks: Record<string, number>) =>
@@ -607,7 +631,7 @@ export const api = {
 
   // --- Phase 37: Portfolio Transaction Log ---
   syncTransactions: (transactions: Transaction[]) =>
-    post<{ saved: number }>("/portfolio/transactions/sync", { transactions }),
+    post<{ saved: number; deleted: number }>("/portfolio/transactions/sync", { transactions }),
 
   fetchTransactions: () =>
     get<{ transactions: Transaction[] }>("/portfolio/transactions"),

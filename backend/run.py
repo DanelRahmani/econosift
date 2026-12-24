@@ -67,4 +67,4 @@ import uvicorn
 from backend.main import app
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="127.0.0.1", port=8000, log_config=None, log_level="info")
+    uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("ECONOSIFT_PORT") or 8000), log_config=None, log_level="info")

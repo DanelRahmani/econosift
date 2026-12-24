@@ -4,7 +4,6 @@ from __future__ import annotations
 import math
 import numpy as np
 import pandas as pd
-from scipy.optimize import minimize
 
 from .. import provenance as pv
 from . import metrics
@@ -493,6 +492,7 @@ def efficient_frontier(
     n_points: int = 50,
 ) -> dict:
     """Trace the mean-variance efficient frontier (long-only, SLSQP)."""
+    from scipy.optimize import minimize
     present = [h for h in holdings if h["ticker"] in frame.columns]
     if len(present) < 2:
         return {"error": "need at least 2 holdings with price data", "frontier": []}

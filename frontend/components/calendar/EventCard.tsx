@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { CalendarEvent } from "@/lib/types";
 import { fmtNum, fmtPct } from "@/lib/format";
+import { etOffsetMinutes } from "@/lib/localDate";
 
 // ─────────────────────────────────────────────
 // Category style config
@@ -46,17 +47,6 @@ const PROV_KEYS: Record<CalendarEvent["category"], string> = {
 // Countdown logic
 // ─────────────────────────────────────────────
 
-/** Returns ET offset as minutes from UTC (ET = UTC-5 standard, UTC-4 DST). */
-function getETOffsetMinutes(): number {
-  // Approximate: check if we're in DST by comparing January offset
-  const jan = new Date(Date.now());
-  jan.setMonth(0, 1);
-  const janOffset = new Date(jan).getTimezoneOffset();
-  const nowOffset = new Date().getTimezoneOffset();
-  // ET is UTC-5 (300 min) standard, UTC-4 (240 min) DST
-  return nowOffset < janOffset ? 240 : 300;
-}
-
 function getEventTimestamp(event: CalendarEvent): number | null {
   // Build a UTC timestamp for the event
   const [year, month, day] = event.date.split("-").map(Number);
@@ -76,7 +66,7 @@ function getEventTimestamp(event: CalendarEvent): number | null {
     }
   }
 
-  const etOffsetMin = getETOffsetMinutes();
+  const etOffsetMin = etOffsetMinutes(new Date(Date.UTC(year, month - 1, day, 12)));
   // Convert ET time to UTC
   const utcMs =
     Date.UTC(year, month - 1, day, etHour, etMinute) +

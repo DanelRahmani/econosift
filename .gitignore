@@ -20,6 +20,7 @@ backend/data/
 desktop/src-tauri/binaries/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
+desktop/test-copy/
 *.spec.bak
 
 # Unused Tauri mobile icons (regenerate with `tauri icon` if mobile targets are added)

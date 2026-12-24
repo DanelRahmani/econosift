@@ -90,7 +90,8 @@ def _provenance(countries: list[dict], cur_year: int) -> dict:
                 flags=["stale"] if yr and yr < cur_year - 3 else [], note=note or None)
         yr = per.get("reservesDecline")
         prov[f"{row}.kpis.reservesDecline"] = pv.derived(
-            "-(latest total reserves - previous available year) / previous x 100; positive = reserves falling. "
+            "-(latest total reserves - previous available year) / previous x 100; positive = reserves falling "
+            "(the page shows the change itself, so a rise is +). "
             "Total reserves include gold and are in current US$, so valuation moves count.",
             [pv.ref("worldbank", codes["reserves_total"], "Total reserves incl. gold (current US$)",
                     units="current US$", frequency="annual", observed=str(yr) if yr else None)],

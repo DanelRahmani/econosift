@@ -7,9 +7,6 @@ from __future__ import annotations
 
 import logging
 import math
-from concurrent.futures import ThreadPoolExecutor, as_completed
-
-import yfinance as yf
 
 from .. import provenance as pv
 from ..cache import cached
@@ -28,12 +25,14 @@ def _clean(v) -> float | None:
         return None
 
 
-def _fetch_one(ticker: str, sector: str) -> dict | None:
-    """Fetch DuPont components for a single ticker from yfinance."""
+def _fetch_one(ticker: str, sector: str, bundle: dict | None) -> dict | None:
+    """DuPont components for a single ticker from its stored annual statements
+    (``bundle``: its :func:`fundamentals_store.annual_frames` entry)."""
     try:
-        stock = yf.Ticker(ticker)
+        if not bundle:
+            return None
         # Income statement — get most recent annual row
-        fin = stock.financials
+        fin = bundle.get("financials_df")
         if fin is None or fin.empty:
             return None
         # Use the first column (most recent annual)
@@ -41,7 +40,7 @@ def _fetch_one(ticker: str, sector: str) -> dict | None:
         rev = _clean(fin.loc["Total Revenue"].iloc[0]) if "Total Revenue" in fin.index else None
 
         # Balance sheet
-        bs = stock.balance_sheet
+        bs = bundle.get("balance_sheet_df")
         if bs is None or bs.empty:
             return None
         ta = _clean(bs.loc["Total Assets"].iloc[0]) if "Total Assets" in bs.index else None
@@ -83,22 +82,25 @@ def get_sector_dupont() -> dict:
         sector = c.get("sector", "Unknown") or "Unknown"
         sector_tickers.setdefault(sector, []).append(c["symbol"])
 
-    # Fetch DuPont components for all tickers in parallel
+    # DuPont components for every ticker, from the stored statements
     all_rows: list[dict] = []
     all_tickers: list[tuple[str, str]] = []
     for sector, tickers in sector_tickers.items():
         for t in tickers:
             all_tickers.append((t, sector))
 
-    with ThreadPoolExecutor(max_workers=20) as ex:
-        futures = {ex.submit(_fetch_one, t, s): (t, s) for t, s in all_tickers}
-        for fut in as_completed(futures):
-            try:
-                row = fut.result()
-                if row is not None:
-                    all_rows.append(row)
-            except Exception:
-                logger.debug("DuPont worker failed", exc_info=True)
+    # Serial on purpose: these are store reads now (Phase 68), and sqlite3 hands the GIL
+    # back and forth on every row, so threads made them ~20x slower than one loop.
+    # One query for every company's last two fiscal years (the stored per-company summaries).
+    from .. import fundamentals_store
+    frames = fundamentals_store.annual_frames([t for t, _ in all_tickers])
+    for t, s in all_tickers:
+        try:
+            row = _fetch_one(t, s, frames.get(t))
+            if row is not None:
+                all_rows.append(row)
+        except Exception:
+            logger.debug("DuPont row failed for %s", t, exc_info=True)
 
     if not all_rows:
         return {"sectors": [], "asOf": None, "tickerCount": 0, "error": "No financial data retrieved"}
@@ -132,9 +134,10 @@ def get_sector_dupont() -> dict:
         })
 
     statements = pv.ref(
-        "yahoo", None, "Annual income statement and balance sheet of each S&P 500 member (Net Income, Total Revenue, "
-        "Total Assets, Stockholders Equity)", frequency="annual",
-        note="Each company's most recent fiscal year as Yahoo reports it; fiscal year-ends differ across companies.")
+        "sec_edgar", None, "Annual income statement and balance sheet of each S&P 500 member (Net Income, Total "
+        "Revenue, Total Assets, Stockholders Equity)", frequency="annual",
+        note="Each company's most recent 10-K from the stored XBRL company facts (Yahoo's statements for a company "
+             "SEC has none for); fiscal year-ends differ across companies.")
     members = pv.ref("wikipedia", None, "Current S&P 500 constituents and their GICS sectors")
     prov: dict = {
         "*": pv.derived(

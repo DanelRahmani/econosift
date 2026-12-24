@@ -1,7 +1,6 @@
 """Backend health dashboard: cache stats and data-source availability."""
 from __future__ import annotations
 
-import asyncio
 import os
 import re
 import time
@@ -11,7 +10,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from .. import cache
+from .. import cache, rate_limit
 from ..config import DATA_DIR, FRED_API_KEY, FINNHUB_API_KEY, GEMINI_API_KEY
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -20,7 +19,7 @@ _STARTED = time.time()
 
 
 @router.get("/health")
-async def health():
+def health():
     cache_stats = cache.stats()
     total_hits = sum(s["hits"] for s in cache_stats.values())
     total_misses = sum(s["misses"] for s in cache_stats.values())
@@ -30,13 +29,11 @@ async def health():
     db_health: dict = {}
     try:
         from ..database import SessionLocal
-        from ..db_models import DailyPrice, DailyQuote, DailyMacro, DailyFX, JobExecution, CacheEntry, AiSummary
+        from ..db_models import JobExecution, CacheEntry, AiSummary
+        from .. import store
         with SessionLocal() as session:
             db_health = {
-                "daily_price": session.query(DailyPrice).count(),
-                "daily_quote": session.query(DailyQuote).count(),
-                "daily_macro": session.query(DailyMacro).count(),
-                "daily_fx":    session.query(DailyFX).count(),
+                **store.counts(),
                 "job_execution": session.query(JobExecution).count(),
                 "cache_entries": session.query(CacheEntry).count(),
                 "ai_summaries": session.query(AiSummary).count(),
@@ -46,6 +43,13 @@ async def health():
             db_health["cache_size_kb"] = round(sum(len(r[0]) for r in total_bytes if r[0]) / 1024, 1)
     except Exception as exc:
         db_health = {"error": str(exc)}
+
+    # The fetcher's backfill progress, queue and per-source request log (Phase 66).
+    try:
+        from .. import fetcher
+        store_status: dict = fetcher.status()
+    except Exception as exc:
+        store_status = {"error": str(exc)}
 
     return {
         "status": "ok",
@@ -57,7 +61,7 @@ async def health():
             "overallHitRate": round(total_hits / total, 4) if total else None,
             "ttlSeconds": cache._CACHE_TTL,
             # Entries cached before an upgrade added sources (P2-33); Admin suggests a clear.
-            "provenanceGaps": await asyncio.to_thread(cache.provenance_gaps),
+            "provenanceGaps": cache.provenance_gaps(),
         },
         "config": {
             "fredApiKey": bool(FRED_API_KEY),
@@ -65,11 +69,15 @@ async def health():
             "geminiApiKey": bool(GEMINI_API_KEY),
         },
         "database": db_health,
+        # Per-source rate limiter / circuit breaker: an open circuit means the
+        # source is being skipped after 429s or repeated errors.
+        "sources": rate_limit.status(),
+        "store": store_status,
     }
 
 
 @router.get("/performance")
-async def performance():
+def performance():
     """System performance stats: cache hit rates, recent job executions, DB info."""
     # Cache stats (uses the same cache.stats() as /health)
     cache_stats = cache.stats()

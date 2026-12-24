@@ -1,0 +1,19 @@
+{
+  "productName": "EconoSift Test",
+  "identifier": "org.econosift.test",
+  "app": {
+    "windows": [
+      {
+        "title": "EconoSift (test copy)",
+        "label": "main",
+        "width": 1400,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 700,
+        "resizable": true,
+        "fullscreen": false,
+        "center": true
+      }
+    ]
+  }
+}

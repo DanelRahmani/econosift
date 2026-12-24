@@ -14,8 +14,6 @@ import logging
 
 import numpy as np
 import pandas as pd
-from scipy import optimize
-from scipy.stats import norm
 
 from .. import provenance as pv
 from ..cache import async_cached
@@ -55,6 +53,8 @@ def _monthly_mean(pts: list[dict]) -> list[dict]:
 
 def _fit_probit(spread: list[float], y: list[int]) -> tuple[float | None, float | None]:
     """MLE probit fit: P(y=1) = Phi(alpha + beta*spread). (None, None) if degenerate."""
+    from scipy import optimize
+    from scipy.stats import norm
     n = len(spread)
     if n < _MIN_OBS or n != len(y):
         return None, None
@@ -120,6 +120,7 @@ def _walk_forward_probit(
     This is the standard caveat on every yield-curve recession model, not a
     defect that can be engineered away with free data.
     """
+    from scipy.stats import norm
     if not monthly_spread:
         return []
 
@@ -156,6 +157,7 @@ def _walk_forward_probit(
 
 def _compute_recession(data: dict[str, list[dict]]) -> dict:
     """Pure computation over already-fetched FRED points; unit-testable."""
+    from scipy.stats import norm
     if not data:
         return {}
 

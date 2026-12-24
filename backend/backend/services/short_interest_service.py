@@ -11,7 +11,6 @@ from datetime import datetime
 
 from .. import provenance as pv
 from ..cache import async_cached
-from ..config import FINNHUB_API_KEY
 
 log = logging.getLogger(__name__)
 
@@ -29,11 +28,15 @@ _DEFAULT_UNIVERSE = [
 
 
 def _fetch_yf_short(ticker: str) -> dict | None:
-    """Fetch short interest from yfinance .info dict (free, always available)."""
+    """Short interest from the stored Yahoo info (fetcher, weekly rotation); a
+    ticker with none stored is queued and skipped for now."""
     try:
-        import yfinance as yf
-        t = yf.Ticker(ticker)
-        info = t.info or {}
+        from .. import fetcher, yahoo_info
+        got = yahoo_info.stored([ticker]).get(ticker)
+        if got is None:
+            fetcher.request_yahoo_info([ticker])
+            return None
+        info = got[0]
         si_pct = info.get("shortPercentOfFloat")  # decimal e.g. 0.0098 = 0.98%
         if si_pct is not None:
             si_pct = round(float(si_pct) * 100, 2)  # convert to %
@@ -52,34 +55,6 @@ def _fetch_yf_short(ticker: str) -> dict | None:
         }
     except Exception as exc:
         log.debug("yfinance short interest failed for %s: %s", ticker, exc)
-        return None
-
-
-async def _fetch_finnhub_short(ticker: str) -> dict | None:
-    """Fetch short interest from Finnhub (premium tier only)."""
-    if not FINNHUB_API_KEY:
-        return None
-    try:
-        import httpx
-        async with httpx.AsyncClient(timeout=15) as client:
-            resp = await client.get(
-                f"{_BASE}/stock/short-interest",
-                params={"symbol": ticker, "token": FINNHUB_API_KEY},
-            )
-            if resp.status_code == 403:
-                return None  # premium only
-            resp.raise_for_status()
-            data = resp.json()
-            if isinstance(data, dict) and data:
-                si = data.get("shortPercent")
-                return {
-                    "shortPercent": round(si, 2) if si is not None else None,
-                    "daysToCover": data.get("daysToCover"),
-                    "settlementDate": data.get("settlementDate"),
-                }
-            return None
-    except Exception as exc:
-        log.debug("Finnhub short interest failed for %s: %s", ticker, exc)
         return None
 
 

@@ -282,7 +282,12 @@ export interface AnalystData {
   earningsSurprises: { date: string; epsEstimate: number | null; epsActual: number | null; surprisePct: number | null }[];
   estimates: Record<string, unknown>;
   growthEstimates: Record<string, Record<string, number | null>> | null;
-  asOf: string;
+  /** date the panel was built; null while it is still being fetched */
+  asOf: string | null;
+  /** when the fetcher stored this panel (Phase 68: pages read the stored copy) */
+  fetchedAt?: string;
+  /** no panel stored yet; one has been queued */
+  status?: "pending";
 }
 export interface ValuationKpis {
   price: number | null;
@@ -313,9 +318,11 @@ export interface ValuationFullResponse {
   valuation: ValuationCore;
   fundamentals: Fundamentals;
   analyst: AnalystData;
-  /** Yahoo answered with partial company data; the UI re-requests until it is complete (P2-39). */
+  /** Only partial company data is stored; the UI re-requests until it is complete (P2-39). */
   degraded?: boolean;
   degradedReason?: string | null;
+  /** nothing is stored for this ticker yet; the fetcher has queued it */
+  status?: "pending";
 }
 export interface FactorResponse {
   ticker: string;
@@ -1765,6 +1772,8 @@ export interface SectorReturnsResponse {
 export interface SectorFundamentals {
   ticker: string;
   sector: string;
+  /** when the stored fund statistics were fetched (weekly) */
+  infoAsOf?: string | null;
   price: number | null;
   aum: number | null;
   trailingPE: number | null;
@@ -2115,10 +2124,14 @@ export interface CacheStat {
   size: number;
 }
 export interface DbHealth {
-  daily_price?: number;
-  daily_quote?: number;
-  daily_macro?: number;
-  daily_fx?: number;
+  security?: number;
+  price_daily?: number;
+  quote_latest?: number;
+  quote_intraday?: number;
+  fundamental?: number;
+  macro_series?: number;
+  fx_daily?: number;
+  fetch_queue?: number;
   job_execution?: number;
   cache_entries?: number;
   cache_size_kb?: number;
@@ -2138,6 +2151,35 @@ export interface HealthResponse {
   };
   config: { fredApiKey: boolean; finnhubApiKey: boolean; geminiApiKey: boolean };
   database: DbHealth;
+  store?: StoreStatus;
+}
+
+/** The background fetcher: one-time history backfill, work queue, daily request log. */
+export interface StoreStatus {
+  running?: boolean;
+  current?: string | null;
+  backfill?: { total: number; done: number };
+  queue?: { pending: number; failed: number; errors: { kind: string; key: string; error: string | null }[] };
+  universeAt?: string | null;
+  sources?: {
+    source: string;
+    day: string | null;
+    requestsToday: number | null;
+    lastSuccess: string | null;
+    lastError: string | null;
+    openUntil: string | null;
+  }[];
+  /** SEC fundamentals: off without an EDGAR identity. */
+  sec?: {
+    identity: boolean;
+    ciks: number;
+    ciksAt: string | null;
+    /** last nightly frames check for new filings */
+    framesAt?: string | null;
+    /** companyfacts backfill, counted in companies (CIKs) */
+    facts?: { total: number; done: number; lastAt: string | null };
+  };
+  error?: string;
 }
 
 export interface BulkDatasetStatus {
@@ -2869,4 +2911,81 @@ export interface RiskDialBacktest {
   verdict?: string;
   note?: string;
   costBps?: number;
+}
+
+// Strategy plugins (Phase 70)
+export interface SandboxCapabilities {
+  supported: boolean;
+  platform: string;
+  network?: string;
+  filesystem?: string;
+  memory?: string;
+  timeout?: string;
+  note?: string;
+}
+
+export interface StrategyInfo {
+  id: string;
+  name: string;
+  sha256: string;
+  builtIn: boolean;
+  uploadedAt: string | null;
+  bytes: number;
+}
+
+export interface StrategyList {
+  uploadsEnabled: boolean;
+  sandbox: SandboxCapabilities;
+  limits: { maxBytes: number; timeoutSeconds: number; memoryMB: number; maxGross: number };
+  strategies: StrategyInfo[];
+}
+
+export type StrategyParams = Record<string, number | string | boolean>;
+
+export interface StrategyRunBody {
+  strategyId: string;
+  index: "sp500" | "ndx" | "dow";
+  years: number;
+  rebalance: "W" | "M" | "Q";
+  costBps: number;
+  params: StrategyParams;
+}
+
+export interface WalkForwardBody extends StrategyRunBody {
+  trainYears: number;
+  testYears: number;
+  grid: Record<string, Array<number | string | boolean>>;
+  metric: "sharpe" | "cagr" | "totalReturn";
+}
+
+export interface StrategyMetrics {
+  totalReturn: number | null;
+  cagr: number | null;
+  vol: number | null;
+  sharpe: number | null;
+  maxDrawdown: number | null;
+  avgTurnover: number | null;
+  annualTurnover: number | null;
+  totalCost: number | null;
+  rebalances: number;
+  years: number;
+}
+
+export interface StrategyResult {
+  available: boolean;
+  metrics: StrategyMetrics;
+  equityCurve: { date: string; value: number }[];
+  drawdown: { date: string; value: number }[];
+  excluded: { symbol: string; firstDate: string; reason: string }[];
+  positionsWithoutExitPrice: number;
+  strategy: { name: string; sha256: string; bytes: number };
+  settings: Record<string, unknown>;
+  snapshot: Record<string, string | number | null>;
+  sandbox: Record<string, unknown>;
+  seconds: number;
+  externalRequestsDuringRun?: number;
+  rebalanceLog?: { date: string; members: number; positions: number; turnover: number; cost: number }[];
+  outOfSampleOnly?: boolean;
+  folds?: { trainStart: string; trainEnd: string; testStart: string; testEnd: string;
+            params: StrategyParams; testMetrics: StrategyMetrics }[];
 }

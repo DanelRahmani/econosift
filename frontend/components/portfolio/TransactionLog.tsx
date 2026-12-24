@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { api } from "@/lib/api";
 import type { Transaction, PnLSummary } from "@/lib/types";
 import { useSourceScope } from "@/components/provenance/SourceScope";
+import { localDateStr } from "@/lib/localDate";
 import { provOf } from "@/lib/provenance";
 
 const LS_KEY = "econosift_transactions";
@@ -34,10 +35,6 @@ function generateId(): number {
   return Date.now() * 1000 + Math.floor(Math.random() * 1000);
 }
 
-function todayStr(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
 export function TransactionLog() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [showForm, setShowForm] = useState(false);
@@ -45,7 +42,7 @@ export function TransactionLog() {
 
   // Form state
   const [ticker, setTicker] = useState("");
-  const [date, setDate] = useState(todayStr());
+  const [date, setDate] = useState(localDateStr());
   const [type, setType] = useState<"buy" | "sell">("buy");
   const [quantity, setQuantity] = useState("");
   const [price, setPrice] = useState("");
@@ -58,6 +55,7 @@ export function TransactionLog() {
   const [syncing, setSyncing] = useState(false);
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
   const [importMsg, setImportMsg] = useState<string | null>(null);
+  const [unpriced, setUnpriced] = useState<string[]>([]);
   const pnlScope = useSourceScope(provOf(pnl));
 
   useEffect(() => {
@@ -66,7 +64,7 @@ export function TransactionLog() {
 
   function resetForm() {
     setTicker("");
-    setDate(todayStr());
+    setDate(localDateStr());
     setType("buy");
     setQuantity("");
     setPrice("");
@@ -131,7 +129,7 @@ export function TransactionLog() {
     setSyncMsg(null);
     try {
       const res = await api.syncTransactions(transactions);
-      setSyncMsg(`Synced ${res.saved} transactions to server.`);
+      setSyncMsg(`Saved ${res.saved} transactions to server${res.deleted ? `, removed ${res.deleted}` : ""}.`);
     } catch {
       setSyncMsg("Sync failed — server may be unavailable.");
     } finally {
@@ -162,71 +160,30 @@ export function TransactionLog() {
     if (transactions.length === 0) return;
     setPnlLoading(true);
     setPnlError(null);
+    setUnpriced([]);
     try {
-      // Gather unique tickers
       const tickers = [...new Set(transactions.map((t) => t.ticker))];
-      // Try to get current prices from server; fallback to latest transaction price
+      const quotes = await Promise.all(tickers.map((t) => api.quote(t).catch(() => null)));
       const priceMap: Record<string, number> = {};
-      for (const t of transactions) {
-        if (!priceMap[t.ticker]) {
-          priceMap[t.ticker] = t.price;
+      const missing: string[] = [];
+      tickers.forEach((t, i) => {
+        const price = quotes[i]?.price;
+        if (price != null) priceMap[t] = price;
+        else {
+          // No quote (yet): value it at its latest transaction, and say so.
+          missing.push(t);
+          priceMap[t] = transactions
+            .filter((x) => x.ticker === t)
+            .reduce((a, b) => (b.date > a.date ? b : a)).price;
         }
-      }
-      // Use the backend PnL endpoint if available, else compute locally
-      try {
-        const result = await api.computePnL(transactions, priceMap);
-        setPnl(result);
-      } catch {
-        // Fallback: compute simple P&L locally
-        computeLocalPnl();
-      }
+      });
+      setPnl(await api.computePnL(transactions, priceMap));
+      setUnpriced(missing);
     } catch (e) {
-      setPnlError("Failed to compute P&L.");
+      setPnlError(e instanceof Error ? e.message : "Failed to compute P&L.");
     } finally {
       setPnlLoading(false);
     }
-  }
-
-  function computeLocalPnl() {
-    // Group by ticker, compute simple cost basis
-    const byTicker: Record<string, { qty: number; cost: number; realized: number }> = {};
-    for (const t of transactions) {
-      const tk = t.ticker;
-      if (!byTicker[tk]) byTicker[tk] = { qty: 0, cost: 0, realized: 0 };
-      if (t.type === "buy") {
-        byTicker[tk].qty += t.quantity;
-        byTicker[tk].cost += t.quantity * t.price + (t.fees ?? 0);
-      } else {
-        const avgCost = byTicker[tk].qty > 0 ? byTicker[tk].cost / byTicker[tk].qty : 0;
-        const sellQty = Math.min(t.quantity, byTicker[tk].qty);
-        byTicker[tk].realized += sellQty * (t.price - avgCost) - (t.fees ?? 0);
-        byTicker[tk].qty -= sellQty;
-        byTicker[tk].cost -= sellQty * avgCost;
-      }
-    }
-
-    const items = Object.entries(byTicker).map(([ticker, data]) => ({
-      ticker,
-      quantity: data.qty,
-      cost_basis: data.cost,
-      avg_cost: data.qty > 0 ? data.cost / data.qty : 0,
-      market_value: data.qty * (transactions.find((t) => t.ticker === ticker)?.price ?? 0),
-      unrealized_pnl: 0,
-      realized_pnl: data.realized,
-      total_return_pct: data.cost > 0 ? (data.realized / data.cost) * 100 : 0,
-    }));
-
-    const total_cb = items.reduce((s, i) => s + i.cost_basis, 0);
-    const total_real = items.reduce((s, i) => s + i.realized_pnl, 0);
-
-    setPnl({
-      items,
-      total_cost_basis: total_cb,
-      total_market_value: items.reduce((s, i) => s + i.market_value, 0),
-      total_unrealized_pnl: items.reduce((s, i) => s + i.unrealized_pnl, 0),
-      total_realized_pnl: total_real,
-      total_return_pct: total_cb > 0 ? (total_real / total_cb) * 100 : 0,
-    });
   }
 
   function exportJSON() {
@@ -234,7 +191,7 @@ export function TransactionLog() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `econosift_transactions_${todayStr()}.json`;
+    a.download = `econosift_transactions_${localDateStr()}.json`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -316,10 +273,10 @@ export function TransactionLog() {
         </button>
         <button
           onClick={handleSync}
-          disabled={syncing || transactions.length === 0}
+          disabled={syncing}
           className="px-3 py-1.5 text-xs font-medium rounded-lg bg-surface-alt border border-border text-text-secondary hover:text-text-primary disabled:opacity-50"
         >
-          {syncing ? "Syncing…" : "Save to Server"}
+          {syncing ? "Syncing…" : transactions.length === 0 ? "Clear server copy" : "Save to Server"}
         </button>
         <button
           onClick={handleServerLoad}
@@ -429,6 +386,11 @@ export function TransactionLog() {
       )}
 
       {/* P&L detail */}
+      {pnl && unpriced.length > 0 && (
+        <div className="text-xs text-text-muted">
+          No current price yet for {unpriced.join(", ")}: valued at the latest transaction price.
+        </div>
+      )}
       {pnlError && (
         <div className="text-xs text-red-500 bg-red-500/10 rounded-lg px-3 py-2">{pnlError}</div>
       )}

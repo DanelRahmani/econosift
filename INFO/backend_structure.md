@@ -13,7 +13,7 @@ backend/
 │
 ├── data/
 │   ├── cb_meetings.json        # Pre-shipped 52 central bank meeting dates (Fed, ECB, BoE, BoJ, BoC, RBA, SNB)
-│   └── .gitkeep                # SQLite DB lives here at runtime: data/axiomfinance.db
+│   └── .gitkeep                # SQLite DB lives here at runtime: data/econosift.db
 │
 ├── backend/                    # Python package (importable as `backend`)
 │   ├── __init__.py
@@ -188,7 +188,7 @@ backend/
 │   │   ├── source_bis.py            # BIS ZIP downloads: CPI, policy rates, FX, credit gaps, property prices, effective FX
 │   │   ├── source_fred.py           # FRED — US series via fredapi / pandas-datareader
 │   │   ├── source_worldbank.py      # World Bank (wbgapi) — GDP, CPI, employment, trade
-│   │   ├── source_imf.py            # IMF (imfp) — WEO projections
+│   │   ├── source_imf.py            # IMF (DataMapper API) — WEO projections
 │   │   ├── source_ecb.py            # ECB (ecbdata) — Eurozone series
 │   │   ├── source_dbnomics.py       # DB.nomics — multi-source aggregator
 │   │   ├── source_datareader.py     # pandas-datareader fallback

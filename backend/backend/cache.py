@@ -10,6 +10,7 @@ import threading
 import time
 import weakref
 from datetime import datetime, timezone
+import pandas as pd
 from cachetools import TTLCache
 
 log = logging.getLogger(__name__)
@@ -19,7 +20,7 @@ _CACHE_TTL = 60 * 60
 _CACHE_MAXSIZE = 2048
 # Stale-while-revalidate: a persisted entry past its TTL but younger than this
 # is served at once while a background call refreshes it.
-_STALE_MAX = 24 * 60 * 60
+_STALE_MAX = 30 * 24 * 60 * 60  # the UI dates what it shows; a day's limit made every page cold after a day off
 # After a failed background refresh, keep serving the stale entry this long
 # before trying again, so a down source is not hit on every request.
 _REFRESH_RETRY = 5 * 60
@@ -256,6 +257,20 @@ def _mark_used_stale() -> None:
         flag[0] = True
 
 
+def note_data_time(ts: float | None) -> None:
+    """Date the data read in this request by when its source produced it (a store read)."""
+    _note_fetch(ts)
+
+
+def mark_incomplete() -> None:
+    """Some of the data being read is still being fetched: a result built from it
+    is held as stale, not cached as fresh, and the response says it is refreshing."""
+    _mark_used_stale()
+    hook = _stale_hook.get()
+    if hook is not None:
+        hook(time.time())
+
+
 # ---------------------------------------------------------------------------
 # Stale-while-revalidate state, per (cache name, key). An entry is added when a
 # stale persisted value is first served and removed once a refresh stores a
@@ -373,6 +388,10 @@ def _is_empty_result(result) -> bool:
     if result is None:
         return True
     if isinstance(result, (dict, list, tuple, set, str)) and len(result) == 0:
+        return True
+    # A failed yf.download returns an empty DataFrame; caching it blanked
+    # treemap/breadth/sector/risk for the whole TTL.
+    if isinstance(result, (pd.DataFrame, pd.Series)) and result.empty:
         return True
     if isinstance(result, dict) and (result.get("error") or result.get("status") == "unavailable"):
         return True

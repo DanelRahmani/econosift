@@ -1,17 +1,14 @@
 "use client";
-import { useState, useEffect, Suspense } from "react";
+import { Suspense } from "react";
+import { apiQuery } from "@/lib/queries";
 import { useQuery } from "@tanstack/react-query";
-import { api } from "@/lib/api";
-import { asOf } from "@/lib/series";
+import { asOf, capPoints } from "@/lib/series";
 import { useUrlState } from "@/lib/useUrlState";
-import type { RatesData, GlobalYieldCountry } from "@/lib/types";
-import { MultiCountryYieldChart } from "@/components/yield/MultiCountryYieldChart";
+import type { GlobalYieldCountry } from "@/lib/types";
 import { Card as UiCard, PageSkeleton, ScrollableTabBar, TabButton } from "@/components/ui";
 import { CHART_COLORS } from "@/lib/format";
 import { PolicyDivergenceTable } from "@/components/policy/PolicyDivergenceTable";
 import { SovereignSpreadTable } from "@/components/sovereign/SovereignSpreadTable";
-import { CentralBanksTab } from "@/components/macro/CentralBanksTab";
-import { CurveNoiseTab } from "@/components/yield/CurveNoiseTab";
 import { useSourceScope } from "@/components/provenance/SourceScope";
 import { provOf } from "@/lib/provenance";
 import { YIELD_TABS } from "@/lib/pageTabs";
@@ -19,8 +16,14 @@ import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   BarChart, Bar, ReferenceLine,
 } from "recharts";
-import { useRefreshNonce } from "@/lib/refresh";
 import { useKeyboardShortcuts, tabKeys, tabStepKeys } from "@/lib/useKeyboardShortcuts";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+import dynamic from "next/dynamic";
+
+// Tabs load on first open, so the page ships only the tab it shows (Phase 69).
+const MultiCountryYieldChart = dynamic(() => import("@/components/yield/MultiCountryYieldChart").then((m) => ({ default: m.MultiCountryYieldChart })));
+const CentralBanksTab = dynamic(() => import("@/components/macro/CentralBanksTab").then((m) => ({ default: m.CentralBanksTab })));
+const CurveNoiseTab = dynamic(() => import("@/components/yield/CurveNoiseTab").then((m) => ({ default: m.CurveNoiseTab })));
 
 const TABS = YIELD_TABS;
 
@@ -38,14 +41,8 @@ function KpiCard({ label, value, badge, prov, ctx }: { label: string; value: str
 
 // ─── US Rates Detail tab (merged from RatesYields) ──────────────────
 function USRatesDetailTab() {
-  const [data, setData] = useState<RatesData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const { data = null, isLoading: loading } = useQuery(apiQuery("macroRates"));
   const scope = useSourceScope(provOf(data));
-
-  const refreshNonce = useRefreshNonce(); // re-fetch on the Navbar's Refresh (P1-20)
-  useEffect(() => {
-    api.macroRates().then(setData).catch(() => {}).finally(() => setLoading(false));
-  }, [refreshNonce]);
 
   if (loading) return <PageSkeleton text="Loading rates data…" />;
   if (!data) return <div className="text-text-muted text-sm py-8 text-center">Rates data unavailable.</div>;
@@ -104,7 +101,7 @@ function USRatesDetailTab() {
       <UiCard className="p-4">
         <h3 className="font-semibold mb-3">US Treasury Yield Curve</h3>
         <ResponsiveContainer width="100%" height={220}>
-          <LineChart data={curveData}>
+          <LineChart data={capPoints(curveData)}>
             <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
             <XAxis dataKey="tenor" tick={{ fontSize: 12 }} />
             <YAxis tickFormatter={(v) => `${v}%`} domain={["auto", "auto"]} tick={{ fontSize: 11 }} />
@@ -119,7 +116,7 @@ function USRatesDetailTab() {
         <UiCard className="p-4">
           <h3 className="font-semibold mb-3">Treasury Yields — Historical</h3>
           <ResponsiveContainer width="100%" height={260}>
-            <LineChart data={histData}>
+            <LineChart data={capPoints(histData)}>
               <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
               <XAxis dataKey="date" tick={{ fontSize: 10 }} interval="preserveStartEnd" />
               <YAxis tickFormatter={(v) => `${v}%`} tick={{ fontSize: 11 }} />
@@ -151,7 +148,7 @@ function USRatesDetailTab() {
             </div>
           </div>
           <ResponsiveContainer width="100%" height={240}>
-            <LineChart data={breakevenData}>
+            <LineChart data={capPoints(breakevenData)}>
               <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
               <XAxis dataKey="date" tick={{ fontSize: 10 }} interval="preserveStartEnd" />
               <YAxis tickFormatter={(v) => `${v}%`} tick={{ fontSize: 11 }} />
@@ -168,7 +165,7 @@ function USRatesDetailTab() {
         <UiCard className="p-4">
           <h3 className="font-semibold mb-3">Credit Spreads — IG / HY OAS</h3>
           <ResponsiveContainer width="100%" height={260}>
-            <LineChart data={spreadHistoryData}>
+            <LineChart data={capPoints(spreadHistoryData)}>
               <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
               <XAxis dataKey="date" tick={{ fontSize: 10 }} interval="preserveStartEnd" />
               <YAxis tickFormatter={(v) => `${v}%`} tick={{ fontSize: 11 }} />
@@ -185,7 +182,7 @@ function USRatesDetailTab() {
         <UiCard className="p-4" data-prov="taylor_rule.implied">
           <h3 className="font-semibold mb-3">Taylor Rule — Implied vs Actual Fed Funds</h3>
           <ResponsiveContainer width="100%" height={260}>
-            <LineChart data={taylorData}>
+            <LineChart data={capPoints(taylorData)}>
               <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
               <XAxis dataKey="date" tick={{ fontSize: 10 }} interval="preserveStartEnd" />
               <YAxis tickFormatter={(v) => `${v}%`} tick={{ fontSize: 11 }} />
@@ -203,7 +200,7 @@ function USRatesDetailTab() {
         <UiCard className="p-4" data-prov="acm.term_premium">
           <h3 className="font-semibold mb-3">ACM Term Premium Decomposition</h3>
           <ResponsiveContainer width="100%" height={260}>
-            <LineChart data={acmData}>
+            <LineChart data={capPoints(acmData)}>
               <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
               <XAxis dataKey="date" tick={{ fontSize: 10 }} interval="preserveStartEnd" />
               <YAxis tickFormatter={(v) => `${v}%`} tick={{ fontSize: 11 }} />
@@ -328,10 +325,7 @@ function YieldPageInner() {
     onTabSwitch: tabKeys(TABS, (t) => setUrlState({ tab: t })),
     ...tabStepKeys(TABS, (t) => t === tab, (t) => setUrlState({ tab: t })),
   }); // P2-07
-  const { data, isLoading, error } = useQuery({
-    queryKey: ["yieldCurves"],
-    queryFn: api.yieldCurves,
-  });
+  const { data, isLoading, error } = useQuery(apiQuery("yieldCurves"));
   const scope = useSourceScope(provOf(data));
 
   if (isLoading) return <div className="p-8 text-text-muted">Loading yield curve data…</div>;
@@ -367,11 +361,12 @@ function YieldPageInner() {
         ))}
       </ScrollableTabBar>
 
+      <ErrorBoundary key={tab}>
       {tab === "US Curve" && (
         <div className="bg-surface rounded-lg p-4 border border-border">
           <h2 className="text-sm font-medium mb-4 text-text-muted">US Treasury Spot Curve</h2>
           <ResponsiveContainer width="100%" height={280}>
-            <LineChart data={us_curve.points.filter(p => p.yield !== null)}>
+            <LineChart data={capPoints(us_curve.points.filter(p => p.yield !== null))}>
               <XAxis dataKey="tenor" tick={{ fontSize: 11 }} />
               <YAxis tickFormatter={(v) => `${v.toFixed(1)}%`} domain={["auto", "auto"]} />
               <Tooltip formatter={(v: number) => [`${v.toFixed(3)}%`, "Yield"]} />
@@ -419,7 +414,7 @@ function YieldPageInner() {
                 risk premium, so it is not a pure expectation.
               </p>
               <ResponsiveContainer width="100%" height={240}>
-                <LineChart data={fwdBreakeven!.history.map((p) => ({ date: p.date, value: p.value }))}>
+                <LineChart data={capPoints(fwdBreakeven!.history.map((p) => ({ date: p.date, value: p.value })))}>
                   <CartesianGrid strokeDasharray="3 3" stroke="rgba(128,128,128,0.18)" />
                   <XAxis dataKey="date" tick={{ fontSize: 10 }} interval="preserveStartEnd" />
                   <YAxis tickFormatter={(v) => `${v.toFixed(1)}%`} domain={["auto", "auto"]} tick={{ fontSize: 11 }} />
@@ -441,16 +436,14 @@ function YieldPageInner() {
       {tab === "Sovereign Risk" && <SovereignRiskTab />}
       {tab === "Central Banks" && <CentralBanksTab />}
       {tab === "Default Risk" && <DefaultRiskTab />}
+      </ErrorBoundary>
     </div>
   );
 }
 
 /* ─── Policy Tracker tab (merged from /policy) ─────────────────────── */
 function PolicyTrackerTab() {
-  const { data, isLoading, error } = useQuery({
-    queryKey: ["policyTracker"],
-    queryFn: api.policyTracker,
-  });
+  const { data, isLoading, error } = useQuery(apiQuery("policyTracker"));
   const scope = useSourceScope(provOf(data));
 
   if (isLoading) return <div className="p-8 text-text-muted">Loading policy data…</div>;
@@ -517,10 +510,7 @@ function PolicyTrackerTab() {
 
 /* ─── Sovereign Risk tab (merged from /policy) ─────────────────────── */
 function SovereignRiskTab() {
-  const { data, isLoading, error } = useQuery({
-    queryKey: ["sovereignRisk"],
-    queryFn: api.sovereignRisk,
-  });
+  const { data, isLoading, error } = useQuery(apiQuery("sovereignRisk"));
   const scope = useSourceScope(provOf(data));
 
   if (isLoading) return <div className="p-8 text-text-muted">Loading sovereign risk data…</div>;
@@ -573,10 +563,7 @@ function SovereignRiskTab() {
 
 /* ─── Default Risk tab (Phase 31) ──────────────────────────────────── */
 function DefaultRiskTab() {
-  const { data, isLoading, error } = useQuery({
-    queryKey: ["sovereignDefault"],
-    queryFn: api.sovereignDefaultProb,
-  });
+  const { data, isLoading, error } = useQuery(apiQuery("sovereignDefaultProb"));
   const scope = useSourceScope(provOf(data));
 
   if (isLoading) return <div className="p-8 text-text-muted">Computing sovereign risk scores…</div>;

@@ -7,21 +7,19 @@ from __future__ import annotations
 
 import logging
 import math
+from importlib.util import find_spec
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import numpy as np
 import pandas as pd
-import yfinance as yf
 
 from .. import provenance as pv
 from ..cache import cached
+from . import yfinance_service as yfs
 
-try:
-    import pandas_ta as ta  # type: ignore
-    _HAS_TA = True
-except ImportError:
-    _HAS_TA = False
+# Imported at first use: it loads numba, about a second of every start.
+_HAS_TA = find_spec("pandas_ta") is not None
 
 logger = logging.getLogger(__name__)
 
@@ -52,16 +50,6 @@ def _clean(v: Any) -> float | None:
         return None if (math.isnan(f) or math.isinf(f)) else f
     except (TypeError, ValueError):
         return None
-
-
-def _series_to_list(s: pd.Series, key: str) -> list[dict]:
-    """Convert a named series with DatetimeIndex to [{date, key: value}]."""
-    out = []
-    for idx, val in s.items():
-        v = _clean(val)
-        if v is not None:
-            out.append({"date": str(idx.date()), key: v})
-    return out
 
 
 def _pivot_classic(high: float, low: float, close: float) -> dict:
@@ -238,20 +226,9 @@ def get_technicals(ticker: str, period: str = "1y") -> dict:
     fetch_days = period_map.get(period, 500)
     start = (datetime.now(timezone.utc) - timedelta(days=fetch_days)).strftime("%Y-%m-%d")
 
-    df = yf.download(ticker, start=start, progress=False, auto_adjust=True)
+    df = yfs.get_daily_bars(ticker, start)  # adjusted OHLCV from the store (Phase 67)
     if df is None or df.empty:
         return _empty_response(ticker, period)
-
-    # Flatten MultiIndex columns if present
-    if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
-
-    df = df[["Open", "High", "Low", "Close", "Volume"]].copy()
-    df.index = pd.to_datetime(df.index)
-    if df.index.tz is not None:
-        # yfinance may return a tz-aware index; keep the exchange-local calendar dates, tz-naive
-        df.index = df.index.tz_localize(None)
-    df = df.dropna(subset=["Close"])
 
     if len(df) < 30:
         return _empty_response(ticker, period)
@@ -270,6 +247,7 @@ def get_technicals(ticker: str, period: str = "1y") -> dict:
     span_frame = None
     last_senkou: dict = {}
     if _HAS_TA:
+        import pandas_ta  # noqa: F401  (registers DataFrame.ta)
         df.ta.macd(append=True)
         df.ta.bbands(length=20, std=2, ddof=0, append=True)  # population std, as TA-Lib / most charting packages
         df.ta.atr(length=14, append=True)

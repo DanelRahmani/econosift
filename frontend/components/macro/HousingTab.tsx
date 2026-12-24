@@ -1,7 +1,6 @@
 "use client";
-import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
-import type { HousingData, GlobalHousingData } from "@/lib/types";
+import { useQuery } from "@tanstack/react-query";
+import { apiQuery } from "@/lib/queries";
 import { Card } from "@/components/ui";
 import { shortCountryName, categoryBarHeight } from "@/lib/format";
 import { useSourceScope } from "@/components/provenance/SourceScope";
@@ -20,7 +19,7 @@ import {
   Bar,
   Cell,
 } from "recharts";
-import { useRefreshNonce } from "@/lib/refresh";
+import { capPoints } from "@/lib/series";
 
 const GRID = "rgba(255,255,255,0.08)";
 const RECESSION_FILL = "rgba(120,120,120,0.18)";
@@ -49,22 +48,10 @@ function KpiCard({
 }
 
 export function HousingTab() {
-  const [data, setData] = useState<HousingData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
-  const [globalHousing, setGlobalHousing] = useState<GlobalHousingData | null>(null);
+  const { data = null, isLoading: loading, isError: error } = useQuery(apiQuery("macroHousing"));
+  const { data: globalHousing = null } = useQuery(apiQuery("macroHousingGlobal"));
   const scope = useSourceScope(provOf(data));
   const globalScope = useSourceScope(provOf(globalHousing));
-
-  const refreshNonce = useRefreshNonce(); // re-fetch on the Navbar's Refresh (P1-20)
-  useEffect(() => {
-    api
-      .macroHousing()
-      .then(setData)
-      .catch(() => setError(true))
-      .finally(() => setLoading(false));
-    api.macroHousingGlobal().then(setGlobalHousing).catch(() => {});
-  }, [refreshNonce]);
 
   if (loading) {
     return (
@@ -207,7 +194,7 @@ export function HousingTab() {
         <Card className="p-4" data-prov="history.mortgageRate" data-prov-ctx="30-year mortgage rate">
           <h3 className="font-semibold mb-3">30-Year Mortgage Rate (%)</h3>
           <ResponsiveContainer width="100%" height={220}>
-            <LineChart data={mortgageData}>
+            <LineChart data={capPoints(mortgageData)}>
               <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
               <XAxis dataKey="date" tick={{ fontSize: 10 }} interval="preserveStartEnd" />
               <YAxis tickFormatter={(v) => `${v}%`} tick={{ fontSize: 11 }} />
